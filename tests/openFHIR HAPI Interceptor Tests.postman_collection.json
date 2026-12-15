@@ -1705,6 +1705,95 @@
 						}
 					},
 					"response": []
+				},
+				{
+					"name": "Store Condition in HAPI only (X-OpenEhrCdr: fhir)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test(\"Status 201\", function () { pm.response.to.have.status(201); });"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/fhir+json"
+							},
+							{
+								"key": "X-OpenEhrCdr",
+								"value": "fhir"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"resourceType\": \"Condition\",\n  \"clinicalStatus\": {\n    \"coding\": [\n      {\n        \"system\": \"http://terminology.hl7.org/CodeSystem/condition-clinical\",\n        \"code\": \"active\"\n      }\n    ]\n  },\n  \"verificationStatus\": {\n    \"coding\": [\n      {\n        \"system\": \"http://terminology.hl7.org/CodeSystem/condition-ver-status\",\n        \"code\": \"confirmed\"\n      }\n    ]\n  },\n  \"code\": {\n    \"text\": \"openFHIR interceptor test: condition stored in HAPI only\"\n  },\n  \"subject\": {\n    \"reference\": \"Patient/{{px_r4_id}}\"\n  }\n}"
+						},
+						"url": {
+							"raw": "{{hapi}}/Condition",
+							"host": [
+								"{{hapi}}"
+							],
+							"path": [
+								"Condition"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "$summary from HAPI's own data (X-OpenEhrCdr: fhir)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test(\"Status 200\", function () { pm.response.to.have.status(200); });",
+									"const r = pm.response.json();",
+									"pm.test(\"Bundle type is document\", function () {",
+									"    pm.expect(r.type).to.equal(\"document\");",
+									"});",
+									"pm.test(\"Bundle contains the Condition stored in HAPI only\", function () {",
+									"    const c = (r.entry || []).find(e => e.resource && e.resource.resourceType === \"Condition\"",
+									"        && e.resource.code && e.resource.code.text === \"openFHIR interceptor test: condition stored in HAPI only\");",
+									"    pm.expect(c, \"The Condition stored in HAPI is not in the summary: it did not come from HAPI\").to.exist;",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Accept",
+								"value": "application/fhir+json"
+							},
+							{
+								"key": "X-OpenEhrCdr",
+								"value": "fhir"
+							}
+						],
+						"url": {
+							"raw": "{{hapi}}/Patient/{{px_r4_id}}/$summary",
+							"host": [
+								"{{hapi}}"
+							],
+							"path": [
+								"Patient",
+								"{{px_r4_id}}",
+								"$summary"
+							]
+						}
+					},
+					"response": []
 				}
 			]
 		}

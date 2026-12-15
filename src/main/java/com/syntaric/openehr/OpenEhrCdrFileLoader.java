@@ -1,6 +1,7 @@
 package com.syntaric.openehr;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -41,9 +42,12 @@ import java.util.List;
 @Slf4j
 public class OpenEhrCdrFileLoader {
 
+    // Unknown keys are ignored: the file may be shared with other tools that add keys of their own
+    // (e.g. a dashboard's endpointType).
     private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory())
             .findAndRegisterModules()
-            .enable(MapperFeature.ACCEPT_CASE_INSENSITIVE_ENUMS);
+            .enable(MapperFeature.ACCEPT_CASE_INSENSITIVE_ENUMS)
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private final String configFilePath;
 

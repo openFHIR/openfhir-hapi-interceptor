@@ -46,6 +46,8 @@ returning them to the client. Again, HAPI is not involved.
 The interceptor also exposes a HAPI operation provider for the standard FHIR
 `GET /fhir/Patient/{id}/$summary` operation, returning an
 [International Patient Summary (IPS)](https://hl7.org/fhir/uv/ips/) Bundle gathered from the configured openEHR CDR.
+With `X-OpenEhrCdr: fhir` it returns HAPI's own IPS of the data stored in HAPI instead (see
+[IPS `$summary` operation](#ips-summary-operation-interceptorips)).
 
 The openEHR template ID used for the `$summary` operation is configurable via `interceptor.ips.template-id`.
 
@@ -219,6 +221,8 @@ Example configurations: [cdrs.yml](cdrs.yml).
 | `oauth2.authMethod` | no | How to send credentials to the token endpoint: `body` (default) or `basic` |
 | `oauth2.extraParams` | no | Additional key/value pairs added to the token request body (e.g. `audience`) |
 
+Other keys are ignored, so the file can be shared with tools that add keys of their own.
+
 The CDR to use on a given request is selected via the `X-OpenEhrCdr` request header, matched
 against the `id` field.
 
@@ -227,7 +231,7 @@ against the `id` field.
 | Header present, known `id` | routes to that CDR |
 | Header present, unknown `id` | falls back to first CDR (warns) |
 | Header absent | falls back to first CDR (warns) |
-| Header value is `fhir` | passes through to HAPI (create flow only) |
+| Header value is `fhir` | passes through to HAPI: the create flow, and `$summary` (see [IPS `$summary` operation](#ips-summary-operation-interceptorips)); searches that match a `fhir-query-filter` rule still go to the first CDR |
 
 ### openFHIR service (`openfhir.base-url`)
 
@@ -413,6 +417,14 @@ interceptor:
 
 Override this when your openEHR CDR uses a different template name for the IPS document.
 
+#### The summary of HAPI's own data (`X-OpenEhrCdr: fhir`)
+
+With the header `X-OpenEhrCdr: fhir` (case-insensitive), `$summary` does not go to an openEHR CDR or to openFHIR:
+it returns the IPS HAPI's own IPS generator builds from the resources stored in this HAPI server. The generator
+exists only with `hapi.fhir.ips_enabled: true` (`HAPI_FHIR_IPS_ENABLED=true`); without it the request fails with
+`501 Not Implemented`. With any other value, or without the header, `$summary` goes to an openEHR CDR as before
+(see [CDR registry](#cdr-registry-cdrs-config-file)).
+
 #### One AQL for the whole summary (openFHIR `_query`)
 
 By default `$summary` asks openFHIR for AQLs section by section, and runs each against the CDR. To fetch the
@@ -447,6 +459,8 @@ the AQL finds no rows: a patient without a composition of the template gets the 
 
 ```
 GET /fhir/Patient/123/$summary
+    │
+    ├─ X-OpenEhrCdr: fhir → return HAPI's own IPS of its stored data; nothing below runs
     │
     ├─ read Patient from the local HAPI store
     ├─ resolve EHR ID via PIX manager
