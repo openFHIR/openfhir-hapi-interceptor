@@ -2,10 +2,12 @@ package com.syntaric.ips;
 
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
+import ca.uhn.fhir.jpa.ips.generator.IIpsGeneratorSvc;
 import ca.uhn.fhir.rest.annotation.IdParam;
 import ca.uhn.fhir.rest.annotation.Operation;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.syntaric.InterceptorProperties;
 import com.syntaric.PixManager;
@@ -33,6 +35,8 @@ import java.util.UUID;
 public class IpsProvider {
 
     private static final String X_REQ_ID_HEADER = "x-req-id";
+    // the X-OpenEhrCdr value that names this FHIR server rather than an openEHR CDR
+    static final String FHIR_SOURCE = "fhir";
     private static final List<String> FHIR_PATHS = List.of("/AllergyIntolerance",
                                                            "/Condition?verification-status=confirmed",
                                                            "/MedicationStatement?_include=MedicationStatement:medication",
@@ -52,6 +56,8 @@ public class IpsProvider {
     private final OpenEhrAqlUtil openEhrAqlUtil;
     private final FhirContext fhirContext;
     private final InterceptorProperties interceptorProperties;
+    // HAPI's own IPS generator; a bean only when hapi.fhir.ips_enabled is true
+    private final Optional<IIpsGeneratorSvc> ipsGeneratorSvc;
 
     public IpsProvider(final DaoRegistry daoRegistry,
                        final PixManager pixManager,
@@ -59,7 +65,8 @@ public class IpsProvider {
                        final OpenFhirClient openFhirClient,
                        final OpenEhrAqlUtil openEhrAqlUtil,
                        final FhirContext fhirContext,
-                       final InterceptorProperties interceptorProperties) {
+                       final InterceptorProperties interceptorProperties,
+                       final Optional<IIpsGeneratorSvc> ipsGeneratorSvc) {
         this.daoRegistry = daoRegistry;
         this.pixManager = pixManager;
         this.openEhrCdrRegistry = openEhrCdrRegistry;
@@ -67,6 +74,7 @@ public class IpsProvider {
         this.openEhrAqlUtil = openEhrAqlUtil;
         this.fhirContext = fhirContext;
         this.interceptorProperties = interceptorProperties;
+        this.ipsGeneratorSvc = ipsGeneratorSvc;
     }
 
     @Operation(name = "$summary", idempotent = true, type = Patient.class)
@@ -80,12 +88,20 @@ public class IpsProvider {
                 (incomingReqId != null && !incomingReqId.isBlank()) ? incomingReqId : UUID.randomUUID().toString();
         log.info("$summary called for patient {}, reqId={}", patientIdPart, reqId);
 
-        // (1) get patient
+        // (1) fork on cdr name: "fhir" is the data this FHIR server holds itself, summarised by HAPI's own IPS
+        // generator; any other name, or none, is an openEHR CDR
+        final String cdrName = requestDetails.getHeader(OpenEhrCdrRegistry.TARGET_CDR_HEADER);
+        if (FHIR_SOURCE.equalsIgnoreCase(StringUtils.trim(cdrName))) {
+            log.info("$summary for patient {} from this FHIR server's own data, reqId={}", patientIdPart, reqId);
+            final IIpsGeneratorSvc generator = ipsGeneratorSvc.orElseThrow(() -> new NotImplementedOperationException(
+                    OpenEhrCdrRegistry.TARGET_CDR_HEADER + ": " + FHIR_SOURCE + " needs HAPI's IPS generator: "
+                            + "set hapi.fhir.ips_enabled=true"));
+            return (Bundle) generator.generateIps(requestDetails, patientId, null);
+        }
+
+        // (2) get patient
         final Patient patient = daoRegistry.<Patient>getResourceDao(Patient.class)
                 .read(patientId, new SystemRequestDetails());
-
-        // (2) fork on cdr name
-        final String cdrName = requestDetails.getHeader(OpenEhrCdrRegistry.TARGET_CDR_HEADER);
 
         // (3) resolve EHR ID
         final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);

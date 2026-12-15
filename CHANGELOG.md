@@ -16,6 +16,16 @@ line it is compiled against is the one it is supported on.
 
 ## [Unreleased]
 
+### Changed
+
+- `$summary` with the header `X-OpenEhrCdr: fhir` returns HAPI's own IPS of the data stored in HAPI, built by HAPI's
+  IPS generator (`hapi.fhir.ips_enabled: true`; `501` without it), instead of querying the first openEHR CDR.
+
+### Fixed
+
+- The CDR registry file (`interceptor.cdrs-config-file`) no longer fails to load when an entry has a key the
+  interceptor does not know, such as `endpointType`; such keys are ignored.
+
 ## [2.0.1] - 2026-11-19
 
 - **HAPI FHIR:** 8.4.0

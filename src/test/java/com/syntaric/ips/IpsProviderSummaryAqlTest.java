@@ -155,7 +155,7 @@ class IpsProviderSummaryAqlTest {
         final InterceptorProperties properties = new InterceptorProperties();
         properties.getIps().setTemplateId(TEMPLATE);
         return new IpsProvider(null, null, null, openFhirClient, new OpenEhrAqlUtil(), FhirContext.forR4Cached(),
-                               properties);
+                               properties, Optional.empty());
     }
 
     private static final class StubOpenFhir extends OpenFhirClient {

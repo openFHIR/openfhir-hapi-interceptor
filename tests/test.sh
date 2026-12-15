@@ -141,4 +141,5 @@ echo -e "${CYAN}    • AllergyIntolerance bundle → stored as openEHR composit
 echo -e "${CYAN}    • FHIR query ← openEHR (AllergyIntolerance search)${RESET}"
 echo -e "${CYAN}    • Patient reference injected on query results${RESET}"
 echo -e "${CYAN}    • \$summary operation → IPS Bundle with Composition + AI${RESET}"
+echo -e "${CYAN}    • \$summary with X-OpenEhrCdr: fhir → HAPI's own IPS of its stored data${RESET}"
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"

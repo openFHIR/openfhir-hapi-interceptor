@@ -209,6 +209,8 @@ jobs:
           if [ -z "$NEXT" ]; then
             NEXT=$(echo '${{ inputs.version }}' | awk -F. '{ sub(/-.*/, "", $3); printf "%s.%s.%d", $1, $2, $3 + 1 }')
           fi
+          # the input is documented without -SNAPSHOT; 2.0.1 was given one and produced 2.0.2-SNAPSHOT-SNAPSHOT
+          NEXT=${NEXT%-SNAPSHOT}
           mvn --batch-mode --no-transfer-progress \
             versions:set -DnewVersion="$NEXT-SNAPSHOT" -DgenerateBackupPoms=false
           git add pom.xml
