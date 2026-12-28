@@ -2,6 +2,7 @@ package com.syntaric.pix;
 
 import com.syntaric.InterceptorProperties;
 import com.syntaric.PixManager;
+import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -59,17 +60,40 @@ public class PixmPixManager implements PixManager {
     }
 
     /**
-     * Creates an EHR only when neither the PIX manager nor the patient has one. A copy on the patient that the
-     * PIX manager doesn't know was never reported: the patient predates the PIX manager, or a report failed.
+     * Removes the EHR IDs that a new patient is sent with, for every CDR: they can belong to the patient that this
+     * one was copied from, and later nobody could tell.
+     */
+    @Override
+    public void beforePatientCreated(final Patient patient) {
+        patient.getIdentifier().removeIf(id -> Constants.EHRID_SYSTEM.equals(id.getSystem()));
+    }
+
+    @Override
+    public String ensureEhr(final String patientId, final CdrEntry cdr) {
+        return resolveEhrId(patientId, cdr)
+                .orElseGet(() -> provision(patientId, List.of(cdr), false).get(0).getValue());
+    }
+
+    /**
+     * Creates an EHR only when the PIX manager knows none. An EHR ID that a new patient was sent with is ignored:
+     * it can belong to the patient that this one was copied from.
+     */
+    @Override
+    public List<Identifier> provisionEhrs(final String patientId, final List<CdrEntry> cdrs) {
+        return provision(patientId, cdrs, true);
+    }
+
+    /**
+     * Links the EHR that the PIX manager knows. If there is none, an existing patient's own copy comes next: it
+     * was never reported, because the patient predates the PIX manager or a report failed. Else creates an EHR.
      *
      * <p>Asking first also means that nothing is created while the PIX manager is down. And nothing is reported
      * until every EHR exists: if one CDR fails while a patient is being created, HAPI rolls the patient back,
      * and the PIX manager must not be left with links to it.
      */
-    @Override
-    public List<Identifier> provisionEhrs(final String patientId, final List<CdrEntry> cdrs) {
+    private List<Identifier> provision(final String patientId, final List<CdrEntry> cdrs, final boolean isNew) {
         final List<Optional<String>> known = cdrs.stream().map(cdr -> resolveEhrId(patientId, cdr)
-                .or(() -> LocalPixManager.ehrIdOf(local.readPatient(patientId), cdr))).toList();
+                .or(() -> isNew ? Optional.empty() : findUnreported(patientId, cdr))).toList();
 
         final List<Identifier> ehrIds = new ArrayList<>();
         for (int i = 0; i < cdrs.size(); i++) {
@@ -94,6 +118,21 @@ public class PixmPixManager implements PixManager {
         for (final CdrEntry cdr : cdrRegistry.entries()) {
             resolveEhrId(patientId, cdr).ifPresent(ehrId -> report(patientId, after, cdr, ehrId));
         }
+    }
+
+    /**
+     * The copy on the patient, for an EHR that the PIX manager doesn't know. If it does know the EHR, but not for
+     * this patient, then this one was probably copied from the patient that the EHR belongs to.
+     */
+    private Optional<String> findUnreported(final String patientId, final CdrEntry cdr) {
+        final Optional<String> ehrId = LocalPixManager.ehrIdOf(local.readPatient(patientId), cdr);
+        if (ehrId.isPresent()
+                && client.knows(cdr.getEhrIdSystem(), ehrId.get(), properties.getPatientIdSystem())) {
+            throw new PixException("The EHR ID on patient " + patientId + " for CDR '" + cdr.getId() + "' is not "
+                    + "linked to this patient in the PIX manager. Remove it from the patient if it was copied from "
+                    + "another one");
+        }
+        return ehrId;
     }
 
     private void report(final String patientId, final Patient patient, final CdrEntry cdr, final String ehrId) {

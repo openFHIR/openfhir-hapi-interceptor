@@ -49,6 +49,26 @@ public class PixmClient {
      */
     public Optional<String> findIdentifier(final String sourceSystem, final String sourceValue,
                                            final String targetSystem) {
+        final List<String> values = lookup(sourceSystem, sourceValue, targetSystem).orElse(List.of());
+        if (values.size() > 1) {
+            throw new PixException("PIX manager knows " + values.size() + " identifiers in " + targetSystem
+                    + " for one patient");
+        }
+        return values.stream().findFirst();
+    }
+
+    /**
+     * ITI-83: whether the PIX manager knows {@code sourceSystem|sourceValue} at all.
+     *
+     * @throws PixException if it gives no usable answer
+     */
+    public boolean knows(final String sourceSystem, final String sourceValue, final String targetSystem) {
+        return lookup(sourceSystem, sourceValue, targetSystem).isPresent();
+    }
+
+    /** The identifiers in the target system, or empty if the source identifier is unknown. */
+    private Optional<List<String>> lookup(final String sourceSystem, final String sourceValue,
+                                          final String targetSystem) {
         final HttpResponse<String> response = send("lookup", HttpRequest.newBuilder(URI.create(
                 baseUrl + "/Patient/$ihe-pix?sourceIdentifier=" + encode(sourceSystem + "|" + sourceValue)
                         + "&targetSystem=" + encode(targetSystem))).GET());
@@ -67,7 +87,7 @@ public class PixmClient {
             // without the cause: a parser message can quote the body
             throw new PixException("PIX manager lookup returned something other than FHIR Parameters");
         }
-        final List<String> values = parameters.getParameter().stream()
+        return Optional.of(parameters.getParameter().stream()
                 .filter(parameter -> "targetIdentifier".equals(parameter.getName()))
                 .map(Parameters.ParametersParameterComponent::getValue)
                 .filter(Identifier.class::isInstance)
@@ -75,12 +95,7 @@ public class PixmClient {
                 .filter(identifier -> targetSystem.equals(identifier.getSystem()) && identifier.hasValue())
                 .map(Identifier::getValue)
                 .distinct()
-                .toList();
-        if (values.size() > 1) {
-            throw new PixException("PIX manager knows " + values.size() + " identifiers in " + targetSystem
-                    + " for one patient");
-        }
-        return values.stream().findFirst();
+                .toList());
     }
 
     /** ITI-104: creates or replaces the patient record that {@code key} identifies. */

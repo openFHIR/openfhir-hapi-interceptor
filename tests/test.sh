@@ -158,6 +158,15 @@ ok "pixm: new EHR reported to the PIX manager"
 [ "$(ehr_id "$(create_patient 1001)")" = "$EHR_ID" ] || fail "pixm: a person registered twice got a second EHR"
 ok "pixm: a person registered twice keeps one EHR"
 
+COPY=$(curl -s -X POST -H 'Content-Type: application/fhir+json' http://localhost:4080/fhir/Patient \
+    -d "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"$PERSON_SYSTEM\",\"value\":\"1003\"},{\"system\":\"http://openehr.org/NamingSystem/ehr-id\",\"value\":\"$EHR_ID\",\"assigner\":{\"display\":\"local\"}},{\"system\":\"http://openehr.org/NamingSystem/ehr-id\",\"value\":\"$EHR_ID\",\"assigner\":{\"display\":\"other\"}}]}")
+COPY_ID=$(tr -d ' \n' <<< "$COPY" | sed -n 's/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p')
+[ -n "$COPY_ID" ] || fail "pixm: patient create failed: $COPY"
+COPY="$COPY $(curl -s "http://localhost:4080/fhir/Patient/$COPY_ID")"
+[ -n "$(ehr_id "$COPY")" ] || fail "pixm: a copied patient got no EHR: $COPY"
+! grep -q "$EHR_ID" <<< "$COPY" || fail "pixm: a copied patient got the EHR of the original: $COPY"
+ok "pixm: a patient copied from another one gets its own EHR"
+
 BEFORE=$(ehr_count)
 docker compose stop -t 1 pix-manager
 STATUS=$(create_patient 1002 | tail -n1)

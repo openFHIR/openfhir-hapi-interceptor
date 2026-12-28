@@ -196,7 +196,7 @@ class PixmPixManagerTest {
         feedDown = false;
 
         assertEquals(Optional.empty(), manager.resolveEhrId("123", cdrA));
-        assertEquals("ehr-1", manager.provisionEhrs("123", List.of(cdrA)).get(0).getValue());
+        assertEquals("ehr-1", manager.ensureEhr("123", cdrA));
         assertEquals(1, ehrsCreated);
         assertEquals(Optional.of("ehr-1"), manager.resolveEhrId("123", cdrA));
     }
@@ -220,6 +220,47 @@ class PixmPixManagerTest {
         assertEquals(List.of("a:ehr-1"), copies());
         // the second report replaced the first one's patient id; its other identifiers still lead to the EHR
         assertEquals(Optional.of("ehr-1"), manager.resolveEhrId("123", cdrA));
+    }
+
+    @Test
+    void newPatientNeverGetsTheEhrOfThePatientItWasCopiedFrom() {
+        manager.provisionEhrs("123", List.of(cdrA));
+        // still has the EHR ID of the original
+        stored.setId("Patient/456");
+        stored.getIdentifier().get(0).setValue("999990020");
+
+        assertEquals("ehr-2", manager.provisionEhrs("456", List.of(cdrA)).get(0).getValue());
+
+        assertEquals(List.of("a:ehr-2"), copies());
+        assertEquals(Optional.of("ehr-1"), manager.resolveEhrId("123", cdrA));
+    }
+
+    @Test
+    void newPatientLosesEveryEhrIdItIsSentWith() {
+        final Patient sent = stored.copy();
+        for (final String cdr : List.of("a", "b")) {
+            sent.addIdentifier().setSystem(Constants.EHRID_SYSTEM).setValue("original-" + cdr)
+                    .setAssigner(new Reference().setDisplay(cdr));
+        }
+
+        manager.beforePatientCreated(sent);
+
+        assertTrue(sent.equalsDeep(stored));
+    }
+
+    @Test
+    void dataOfACopiedPatientIsNotStoredInTheEhrOfTheOriginal() {
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        stored.setId("Patient/456");
+        stored.getIdentifier().get(0).setValue("999990020");
+        // still has the original's EHR ID for b, like a copy from before EHR IDs were removed at creation
+        manager.provisionEhrs("456", List.of(cdrA));
+        final Map<String, List<String>> reported = records();
+
+        assertThrows(PixException.class, () -> manager.ensureEhr("456", cdrB));
+
+        assertEquals(reported, records());
+        assertEquals(3, ehrsCreated);
     }
 
     // ── updates ─────────────────────────────────────────────────────────────────────────────────
