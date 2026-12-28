@@ -4,7 +4,6 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.syntaric.PixManager;
-import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrAqlUtil;
 import com.syntaric.openehr.OpenEhrCdrClient;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
@@ -129,7 +128,7 @@ public class FhirQueryFilter implements Filter {
         final String cdrName = httpRequest.getHeader(OpenEhrCdrRegistry.TARGET_CDR_HEADER);
         final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);
 
-        final String ehrId = pixManager.resolveById(patientId, Constants.EHRID_SYSTEM, resolvedCdrName)
+        final String ehrId = pixManager.resolveEhrId(patientId, openEhrCdrRegistry.resolveEntry(cdrName))
                 .orElseThrow(() -> new IllegalStateException(
                         "No EHR ID found for patient " + patientId + " on CDR '" + resolvedCdrName + "'"));
 

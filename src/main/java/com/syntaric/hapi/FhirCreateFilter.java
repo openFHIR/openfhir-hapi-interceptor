@@ -2,7 +2,6 @@ package com.syntaric.hapi;
 
 import ca.uhn.fhir.context.FhirContext;
 import com.syntaric.PixManager;
-import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrCdrClient;
 import com.syntaric.openehr.OpenEhrCdrFileLoader;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
@@ -132,10 +131,10 @@ public class FhirCreateFilter implements Filter {
 
         final String ehrId;
         try {
-            ehrId = pixManager.resolveById(patientId, Constants.EHRID_SYSTEM, resolvedCdrName)
+            ehrId = pixManager.resolveEhrId(patientId, cdrEntry)
                     .orElseGet(() -> {
                         log.info("No EHR ID found for patient {} on CDR '{}', provisioning now", patientId, resolvedCdrName);
-                        return pixManager.provisionEhrForPatient(patientId, cdrClient, resolvedCdrName).getValue();
+                        return pixManager.provisionEhrs(patientId, List.of(cdrEntry)).get(0).getValue();
                     });
         } catch (final Exception e) {
             throw new IllegalStateException(

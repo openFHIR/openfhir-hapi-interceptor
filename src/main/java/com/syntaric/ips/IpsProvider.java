@@ -11,7 +11,6 @@ import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.syntaric.InterceptorProperties;
 import com.syntaric.PixManager;
-import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrAqlUtil;
 import com.syntaric.openehr.OpenEhrCdrClient;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
@@ -105,7 +104,7 @@ public class IpsProvider {
 
         // (3) resolve EHR ID
         final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);
-        final String ehrId = pixManager.resolveById(patientIdPart, Constants.EHRID_SYSTEM, resolvedCdrName)
+        final String ehrId = pixManager.resolveEhrId(patientIdPart, openEhrCdrRegistry.resolveEntry(cdrName))
                 .orElseThrow(() -> new IllegalStateException(
                         "No EHR ID found for patient " + patientIdPart + " on CDR '" + resolvedCdrName + "'"));
 

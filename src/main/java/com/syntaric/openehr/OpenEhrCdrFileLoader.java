@@ -97,5 +97,17 @@ public class OpenEhrCdrFileLoader {
         private AuthMethod authMethod;
         private ClientCredentialsConfig oauth2 = new ClientCredentialsConfig();
         private BasicAuthConfig basicAuth = new BasicAuthConfig();
+        /** See {@link #getEhrIdSystem()}. */
+        private String ehrIdSystem;
+
+        /**
+         * The identifier system of this CDR's EHR IDs in a central PIX manager ({@code interceptor.pix.mode=pixm}).
+         * Defaults to {@code <baseUrl>/openehr/ehr-id}.
+         */
+        public String getEhrIdSystem() {
+            return ehrIdSystem != null && !ehrIdSystem.isBlank()
+                    ? ehrIdSystem
+                    : baseUrl.replaceAll("/+$", "") + "/openehr/ehr-id";
+        }
     }
 }

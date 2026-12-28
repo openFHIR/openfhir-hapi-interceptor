@@ -127,6 +127,44 @@ newman run "$COLLECTION" \
 
 ok "All Newman tests passed!"
 
+# ── Step 5: Central PIX manager (interceptor.pix.mode=pixm) ──────────────────
+log "Restarting HAPI with a central PIX manager..."
+PIX_MODE=pixm docker compose up -d hapi
+wait_for_http_status "http://localhost:4080/fhir/metadata" "200" "HAPI FHIR (pixm)" 240
+
+PERSON_SYSTEM="http://example.org/person-number"
+EHR_SYSTEM="http://ehrbase-test:8080/ehrbase/rest/openehr/ehr-id"
+
+# create_patient <person number> → the response body, HTTP status on the last line
+create_patient() {
+    curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/fhir+json' \
+        -d "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"$PERSON_SYSTEM\",\"value\":\"$1\"}]}" \
+        http://localhost:4080/fhir/Patient
+}
+# ehr_id <response> → the EHR ID on the patient
+ehr_id() { tr -d ' \n' <<< "$1" | sed -n 's/.*ehr-id","value":"\([^"]*\)".*/\1/p'; }
+ehr_count() {
+    docker exec ehrbase-postgres-test psql -U postgres -d ehrbase -Atc 'select count(*) from ehr.ehr'
+}
+
+FIRST=$(create_patient 1001)
+EHR_ID=$(ehr_id "$FIRST")
+[ -n "$EHR_ID" ] || fail "pixm: patient has no EHR identifier: $FIRST"
+curl -s -G http://localhost:4081/fhir/Patient/\$ihe-pix \
+    --data-urlencode "sourceIdentifier=$PERSON_SYSTEM|1001" --data-urlencode "targetSystem=$EHR_SYSTEM" \
+    | grep -q "\"$EHR_ID\"" || fail "pixm: the PIX manager does not know the new EHR"
+ok "pixm: new EHR reported to the PIX manager"
+
+[ "$(ehr_id "$(create_patient 1001)")" = "$EHR_ID" ] || fail "pixm: a person registered twice got a second EHR"
+ok "pixm: a person registered twice keeps one EHR"
+
+BEFORE=$(ehr_count)
+docker compose stop -t 1 pix-manager
+STATUS=$(create_patient 1002 | tail -n1)
+[ "$STATUS" = 500 ] || fail "pixm: patient create with the PIX manager down answered $STATUS, expected 500"
+[ "$(ehr_count)" = "$BEFORE" ] || fail "pixm: an EHR was created with the PIX manager down"
+ok "pixm: no EHR is created while the PIX manager is down"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"
@@ -142,4 +180,5 @@ echo -e "${CYAN}    • FHIR query ← openEHR (AllergyIntolerance search)${RESE
 echo -e "${CYAN}    • Patient reference injected on query results${RESET}"
 echo -e "${CYAN}    • \$summary operation → IPS Bundle with Composition + AI${RESET}"
 echo -e "${CYAN}    • \$summary with X-OpenEhrCdr: fhir → HAPI's own IPS of its stored data${RESET}"
+echo -e "${CYAN}    • Central PIX manager: EHRs reported and looked up, none created while it is down${RESET}"
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"

@@ -1,115 +1,37 @@
 package com.syntaric;
 
-import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
-import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
-import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
-import ca.uhn.fhir.rest.api.server.IBundleProvider;
-import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
-import ca.uhn.fhir.rest.param.TokenParam;
-import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
-import com.syntaric.openehr.Constants;
-import com.syntaric.openehr.OpenEhrCdrClient;
-import lombok.extern.slf4j.Slf4j;
-import org.hl7.fhir.instance.model.api.IBaseResource;
-import org.hl7.fhir.r4.model.*;
-import org.springframework.stereotype.Component;
+import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
+import org.hl7.fhir.r4.model.Identifier;
+import org.hl7.fhir.r4.model.Patient;
 
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Resolves a cross-system patient identifier (PIX-style lookup).
- *
- * <p>Given either a FHIR logical ID or a scoped identifier ({@code system|value}),
- * finds the {@link Patient} in the local HAPI store and returns the value of the
- * first identifier whose system matches the requested target system.
+ * Knows which EHR a patient has in each openEHR CDR, and creates the ones that are missing.
+ * {@code interceptor.pix.mode} selects the implementation, see {@link com.syntaric.pix.PixConfiguration}.
  */
-@Component
-@Slf4j
-public class PixManager {
-
-    private final DaoRegistry daoRegistry;
-
-    public PixManager(final DaoRegistry daoRegistry) {
-        this.daoRegistry = daoRegistry;
-    }
-
-    private IFhirResourceDao<Patient> patientDao() {
-        return daoRegistry.getResourceDao(Patient.class);
-    }
+public interface PixManager {
 
     /**
-     * Looks up a patient by FHIR logical ID and returns the identifier value for {@code targetSystem}
-     * whose assigner display matches {@code cdrName}.
+     * The patient's EHR ID in the given CDR.
      *
-     * @param patientId    FHIR logical ID (e.g. {@code "123"})
-     * @param targetSystem identifier system to return
-     * @param cdrName      CDR name to match against {@code Identifier.assigner.display}
-     * @return identifier value, or empty if the patient has no matching identifier
-     * @throws ResourceNotFoundException if no patient with that ID exists
+     * <p>Empty means the patient is known to have no EHR there, and callers may create one. An
+     * implementation that cannot tell must throw instead, or the patient would end up with two EHRs.
+     *
+     * @param patientId FHIR logical ID (e.g. {@code "123"})
      */
-    public Optional<String> resolveById(final String patientId, final String targetSystem, final String cdrName) {
-        log.info("PIX lookup by id={}, targetSystem={}, cdrName={}", patientId, targetSystem, cdrName);
-        final Patient patient = patientDao().read(new IdType("Patient", patientId), new SystemRequestDetails());
-        return extractIdentifier(patient, targetSystem, cdrName);
-    }
+    Optional<String> resolveEhrId(String patientId, CdrEntry cdr);
 
     /**
-     * Looks up a patient by a scoped identifier and returns the identifier value for {@code targetSystem}.
+     * Creates an EHR in each of the given CDRs and links them to the patient.
      *
-     * @param system       system of the supplied identifier (may be {@code null} for system-agnostic search)
-     * @param value        value of the supplied identifier
-     * @param targetSystem identifier system to return
-     * @return identifier value, or empty if no matching patient is found or has no identifier for that system
+     * @param patientId FHIR logical ID of the patient
+     * @return one identifier per CDR, in the same order
      */
-    public Optional<String> resolveByIdentifier(final String system, final String value, final String targetSystem, final String cdrName) {
-        log.info("PIX lookup by identifier system={}, value={}, targetSystem={}, cdrName={}", system, value, targetSystem, cdrName);
+    List<Identifier> provisionEhrs(String patientId, List<CdrEntry> cdrs);
 
-        final SearchParameterMap params = new SearchParameterMap()
-                .add(Patient.SP_IDENTIFIER, new TokenParam(system, value));
-
-        final IBundleProvider results = patientDao().search(params, new SystemRequestDetails());
-        final List<IBaseResource> resources = results.getResources(0, 1);
-
-        if (resources.isEmpty()) {
-            log.info("PIX lookup found no patient for identifier {}|{}", system, value);
-            return Optional.empty();
-        }
-
-        final Patient patient = (Patient) resources.get(0);
-        return extractIdentifier(patient, targetSystem, cdrName);
-    }
-
-    /**
-     * Creates a new EHR in the given CDR and stores the resulting EHR ID on the patient
-     * as an identifier with system {@value Constants#EHRID_SYSTEM} and assigner
-     * display set to {@code resolvedCdrName}.
-     *
-     * @param patientId       FHIR logical ID of the patient to update
-     * @param cdrClient       CDR client to provision the EHR in
-     * @param resolvedCdrName canonical CDR name to store as assigner display
-     * @return the newly created EHR ID
-     */
-    public Identifier provisionEhrForPatient(final String patientId, final OpenEhrCdrClient cdrClient, final String resolvedCdrName) {
-        final String ehrId = cdrClient.createEhr();
-        log.info("EHR created for patient {}, ehrId={}, cdr={}", patientId, ehrId, resolvedCdrName);
-
-        final Patient patient = patientDao().read(new IdType(ResourceType.Patient.name(), patientId), new SystemRequestDetails());
-        final Identifier ehrIdIdentifier = new Identifier()
-                .setSystem(Constants.EHRID_SYSTEM)
-                .setValue(ehrId)
-                .setAssigner(new Reference().setDisplay(resolvedCdrName));
-        patient.addIdentifier(ehrIdIdentifier);
-        patientDao().update(patient, new SystemRequestDetails());
-        log.info("Patient {} updated with ehrId={} for cdr={}", patientId, ehrId, resolvedCdrName);
-        return ehrIdIdentifier;
-    }
-
-    private Optional<String> extractIdentifier(final Patient patient, final String targetSystem, final String cdrName) {
-        return patient.getIdentifier().stream()
-                .filter(id -> targetSystem.equals(id.getSystem()))
-                .filter(id -> cdrName.equals(id.getAssigner().getDisplay()))
-                .map(org.hl7.fhir.r4.model.Identifier::getValue)
-                .findFirst();
+    /** Called before an update of an existing patient is committed; throwing rejects the update. */
+    default void onPatientUpdated(final Patient before, final Patient after) {
     }
 }

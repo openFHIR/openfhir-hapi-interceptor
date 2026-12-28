@@ -6,17 +6,21 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import com.syntaric.PixManager;
-import com.syntaric.openehr.OpenEhrCdrClient;
+import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.Patient;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+
 /**
  * Intercepts successful {@link Patient} creation, provisions a new EHR record in the
  * OpenEHR CDR, and stores the resulting EHR ID back onto the patient as an identifier
- * with system {@value Constants#EHRID_SYSTEM}.
+ * with system {@value com.syntaric.openehr.Constants#EHRID_SYSTEM}.
  *
  * <p>The hook fires on {@link Pointcut#STORAGE_PRECOMMIT_RESOURCE_CREATED}, which runs
  * after HAPI has persisted the resource but <em>before</em> the transaction commits.
@@ -51,17 +55,34 @@ public class PatientInterceptor {
         final String[] cdrNames = (cdrHeader != null && !cdrHeader.isBlank())
                 ? cdrHeader.split(",")
                 : new String[]{null};
+        final List<CdrEntry> cdrs = Arrays.stream(cdrNames)
+                .map(name -> openEhrCdrRegistry.resolveEntry(name != null ? name.trim() : null))
+                .distinct()
+                .toList();
 
-        for (final String raw : cdrNames) {
-            final String cdrName = raw != null ? raw.trim() : null;
-            final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);
-            final OpenEhrCdrClient cdrClient = openEhrCdrRegistry.resolve(cdrName);
-            try {
-                patient.addIdentifier(pixManager.provisionEhrForPatient(patientId, cdrClient, resolvedCdrName));
-            } catch (final Exception e) {
-                log.error("EHR provisioning failed for patient {} on CDR '{}' — aborting patient creation", patientId, resolvedCdrName, e);
-                throw new InternalErrorException("Failed to provision EHR record in OpenEHR CDR '" + resolvedCdrName + "' for patient " + patientId, e);
-            }
+        try {
+            pixManager.provisionEhrs(patientId, cdrs).stream()
+                    .filter(ehrId -> patient.getIdentifier().stream().noneMatch(ehrId::equalsDeep))
+                    .forEach(patient::addIdentifier);
+        } catch (final Exception e) {
+            final String cdrIds = cdrs.stream().map(CdrEntry::getId).collect(Collectors.joining(", "));
+            log.error("EHR provisioning failed for patient {} on CDR(s) '{}' — aborting patient creation", patientId, cdrIds, e);
+            throw new InternalErrorException("Failed to provision EHR record in OpenEHR CDR(s) '" + cdrIds + "' for patient " + patientId, e);
+        }
+    }
+
+    /** Keeps a central PIX manager in step with changed patient identifiers; a failure rejects the update. */
+    @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED)
+    public void onPatientUpdated(final IBaseResource before, final IBaseResource after) {
+        if (!(after instanceof Patient patient)) {
+            return;
+        }
+        try {
+            pixManager.onPatientUpdated(before instanceof Patient previous ? previous : null, patient);
+        } catch (final Exception e) {
+            final String patientId = patient.getIdElement().getIdPart();
+            log.error("Could not report the changed identifiers of patient {} — aborting patient update", patientId, e);
+            throw new InternalErrorException("Failed to report the changed identifiers of patient " + patientId + " to the PIX manager", e);
         }
     }
 }
