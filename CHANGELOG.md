@@ -27,6 +27,11 @@ line it is compiled against is the one it is supported on.
 
 - Creating a Patient with the same CDR more than once in `X-OpenEhrCdr` creates one EHR there, not one per mention.
 
+### Fixed
+
+- Creating a Patient that already has an EHR ID for the same CDR replaces that ID. Before, the Patient had both, and data
+  was stored in the EHR it came with.
+
 ## [2.0.2] - 2026-12-15
 
 - **HAPI FHIR:** 8.4.0

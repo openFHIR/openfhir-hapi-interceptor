@@ -10,6 +10,7 @@ import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.springframework.stereotype.Component;
 
@@ -41,6 +42,13 @@ public class PatientInterceptor {
         this.pixManager = pixManager;
     }
 
+    @Hook(Pointcut.STORAGE_PRESTORAGE_RESOURCE_CREATED)
+    public void beforePatientCreated(final IBaseResource resource) {
+        if (resource instanceof Patient patient) {
+            pixManager.beforePatientCreated(patient);
+        }
+    }
+
     @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_CREATED)
     public void onPatientCreated(final IBaseResource resource, final RequestDetails requestDetails) {
         if (!(resource instanceof Patient patient)) {
@@ -61,9 +69,12 @@ public class PatientInterceptor {
                 .toList();
 
         try {
-            pixManager.provisionEhrs(patientId, cdrs).stream()
-                    .filter(ehrId -> patient.getIdentifier().stream().noneMatch(ehrId::equalsDeep))
-                    .forEach(patient::addIdentifier);
+            for (final Identifier ehrId : pixManager.provisionEhrs(patientId, cdrs)) {
+                // the response shows what was saved: an EHR ID that the patient was sent with has been replaced
+                patient.getIdentifier().removeIf(id -> ehrId.getSystem().equals(id.getSystem())
+                        && ehrId.getAssigner().getDisplay().equals(id.getAssigner().getDisplay()));
+                patient.addIdentifier(ehrId);
+            }
         } catch (final Exception e) {
             final String cdrIds = cdrs.stream().map(CdrEntry::getId).collect(Collectors.joining(", "));
             log.error("EHR provisioning failed for patient {} on CDR(s) '{}' — aborting patient creation", patientId, cdrIds, e);

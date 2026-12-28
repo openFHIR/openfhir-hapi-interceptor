@@ -292,6 +292,12 @@ What the interceptor sends:
   `404` with an `OperationOutcome` of code `not-found`. On any other answer, or none, the request fails. While the PIX
   manager is down, patients can't be created and openEHR data can't be stored or queried.
 - **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier.
+- **A copied Patient doesn't get the EHR of the original.** All EHR IDs that a new Patient is sent with are
+  removed. If one is added later, or a copy already exists, storing data fails until the EHR ID is removed from the
+  Patient. The interceptor can't tell if the original was never reported, because it is from before the switch. In
+  `local` mode there is no such protection: remove the EHR IDs when copying a Patient.
+- **The PIX manager must answer an unknown EHR ID with that `404`** when it is the `sourceIdentifier`. The interceptor
+  takes a `200` to mean that the EHR was already reported for someone.
 - **Patients from before the switch** are reported with their existing EHR the next time data is stored for them.
   Until then, queries for them find no EHR.
 

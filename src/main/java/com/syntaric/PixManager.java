@@ -23,8 +23,17 @@ public interface PixManager {
      */
     Optional<String> resolveEhrId(String patientId, CdrEntry cdr);
 
+    /** The EHR ID of an existing patient in the given CDR, creating the EHR if there is none. */
+    default String ensureEhr(final String patientId, final CdrEntry cdr) {
+        return resolveEhrId(patientId, cdr).orElseGet(() -> provisionEhrs(patientId, List.of(cdr)).get(0).getValue());
+    }
+
+    /** Called before a new patient is stored, and may change it. */
+    default void beforePatientCreated(final Patient patient) {
+    }
+
     /**
-     * Creates an EHR in each of the given CDRs and links them to the patient.
+     * Gives a new patient an EHR in each of the given CDRs.
      *
      * @param patientId FHIR logical ID of the patient
      * @return one identifier per CDR, in the same order

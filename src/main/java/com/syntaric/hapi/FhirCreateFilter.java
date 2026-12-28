@@ -131,11 +131,7 @@ public class FhirCreateFilter implements Filter {
 
         final String ehrId;
         try {
-            ehrId = pixManager.resolveEhrId(patientId, cdrEntry)
-                    .orElseGet(() -> {
-                        log.info("No EHR ID found for patient {} on CDR '{}', provisioning now", patientId, resolvedCdrName);
-                        return pixManager.provisionEhrs(patientId, List.of(cdrEntry)).get(0).getValue();
-                    });
+            ehrId = pixManager.ensureEhr(patientId, cdrEntry);
         } catch (final Exception e) {
             throw new IllegalStateException(
                     "Failed to resolve/provision EHR ID for patient " + patientId + " on CDR '" + resolvedCdrName + "': " + e.getMessage(), e);
