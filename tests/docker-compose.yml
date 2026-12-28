@@ -9,9 +9,24 @@ services:
     volumes:
       - ./config/application.yml:/app/config/application.yml:ro
       - ./config/cdrs.yml:/etc/cdrs.yml:ro
+    environment:
+      # test.sh runs the collection in local mode, then restarts HAPI with PIX_MODE=pixm
+      INTERCEPTOR_PIX_MODE: ${PIX_MODE:-local}
+      INTERCEPTOR_PIX_BASEURL: http://pix-manager:8080/fhir
+      INTERCEPTOR_PIX_PATIENTIDSYSTEM: http://hapi:8080/fhir/Patient
+      INTERCEPTOR_PIX_REPORTEDIDENTIFIERSYSTEMS_0: http://example.org/person-number
     depends_on:
       hapi-postgres:
         condition: service_healthy
+
+  pix-manager:
+    image: python:3.12-alpine
+    container_name: pix-manager-test
+    command: ["python", "-u", "/pix-manager-mock.py"]
+    ports:
+      - "4081:8080"
+    volumes:
+      - ./pix-manager-mock.py:/pix-manager-mock.py:ro
 
   openfhir:
     image: openfhir/openfhir-enterprise:${OPENFHIR_IMAGE_TAG:-3.0.0}

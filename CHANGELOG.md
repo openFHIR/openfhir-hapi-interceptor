@@ -16,6 +16,17 @@ line it is compiled against is the one it is supported on.
 
 ## [Unreleased]
 
+### Added
+
+- `interceptor.pix.mode: pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and reports every EHR
+  there, so that other systems can find a patient's EHRs too. The default, `local`, keeps them on the Patient in HAPI
+  as before.
+- `ehrIdSystem` in the CDR registry file: the identifier system of a CDR's EHR IDs in the PIX manager.
+
+### Changed
+
+- Creating a Patient with the same CDR more than once in `X-OpenEhrCdr` creates one EHR there, not one per mention.
+
 ## [2.0.2] - 2026-12-15
 
 - **HAPI FHIR:** 8.4.0

@@ -129,7 +129,8 @@ docker compose up --build
 `tests/test.sh` is the end-to-end suite. It stands up the full stack with Docker Compose — HAPI
 with this interceptor built from source, openFHIR, EHRbase, MongoDB and two PostgreSQL databases —
 and runs a Postman collection through Newman covering Patient create → EHR provisioning, the
-openFHIR `$tofhir` / `$toopenehr` operations, the FHIR↔openEHR round trip and `$summary`.
+openFHIR `$tofhir` / `$toopenehr` operations, the FHIR↔openEHR round trip and `$summary`. It then restarts HAPI with
+`interceptor.pix.mode=pixm` against a mock PIX manager (`tests/pix-manager-mock.py`).
 
 Prerequisites:
 
@@ -220,6 +221,7 @@ Example configurations: [cdrs.yml](cdrs.yml).
 | `oauth2.scope` | no | Space-separated scopes added to the token request |
 | `oauth2.authMethod` | no | How to send credentials to the token endpoint: `body` (default) or `basic` |
 | `oauth2.extraParams` | no | Additional key/value pairs added to the token request body (e.g. `audience`) |
+| `ehrIdSystem` | no | Identifier system of this CDR's EHR IDs in a central PIX manager; default `<baseUrl>/openehr/ehr-id` (see [Patient identity](#patient-identity-interceptorpix)) |
 
 Other keys are ignored, so the file can be shared with tools that add keys of their own.
 
@@ -246,6 +248,52 @@ openfhir.oauth2.token-url=https://sandbox.open-fhir.com/auth/realms/open-fhir/pr
 openfhir.oauth2.client-id=my-client
 openfhir.oauth2.client-secret=my-secret
 ```
+
+### Patient identity (`interceptor.pix`)
+
+A patient has a different EHR ID in each CDR. `interceptor.pix.mode` sets where the interceptor keeps them:
+
+| Mode | EHR IDs are looked up in |
+|---|---|
+| `local` (default) | the Patient resource in this HAPI server, which has an identifier per CDR |
+| `pixm` | a central patient identifier manager that supports IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/) |
+
+Use `pixm` when something other than this HAPI server, such as an openEHR federation gateway, also has to find a
+patient's EHRs. The Patient resource still gets a copy of each EHR ID, but the PIX manager's answer wins.
+
+```yaml
+interceptor:
+  pix:
+    mode: pixm
+    base-url: http://pix-manager:8080/fhir
+    patient-id-system: http://hapi:8080/fhir/Patient
+    reported-identifier-systems:
+      - http://fhir.nl/fhir/NamingSystem/bsn
+```
+
+| Property | Required for `pixm` | Description |
+|---|---|---|
+| `base-url` | yes | FHIR base URL of the PIX manager |
+| `patient-id-system` | yes | Identifier system under which the PIX manager knows this server's Patient ids |
+| `reported-identifier-systems` | no | Systems of the Patient identifiers to report with an EHR ID, such as a national patient number |
+| `timeout` | no | Time to wait for a connection, and for each answer; default `5s` |
+| `oauth2.*` | no | Client credentials for the PIX manager, with the same keys as `openfhir.oauth2` |
+
+What the interceptor sends:
+
+| When | Request |
+|---|---|
+| an EHR ID is needed | `GET /Patient/$ihe-pix?sourceIdentifier=<system>\|<value>&targetSystem=<ehrIdSystem>` (ITI-83), first with the Patient id, then with each reported identifier |
+| an EHR was created or linked, or a reported identifier of the Patient changed | `PUT /Patient?identifier=<ehrIdSystem>\|<EHR ID>` (ITI-104), one per CDR, with only the identifiers: EHR ID, Patient id and the reported ones |
+
+- **The PIX manager must know the identifier systems**: `patient-id-system`, the reported ones, and the `ehrIdSystem`
+  of every CDR.
+- **No EHR is created unless the PIX manager says that there is none**: a `200` without a `targetIdentifier`, or a
+  `404` with an `OperationOutcome` of code `not-found`. On any other answer, or none, the request fails. While the PIX
+  manager is down, patients can't be created and openEHR data can't be stored or queried.
+- **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier.
+- **Patients from before the switch** are reported with their existing EHR the next time data is stored for them.
+  Until then, queries for them find no EHR.
 
 ---
 
@@ -286,7 +334,7 @@ POST /fhir
            │     └─ any resource type → try per-type FHIRPath expressions in order
            │           (e.g. Observation: subject → performer)
            │           filters to references of type Patient, returns first non-blank ID part
-           ├─ look up EHR ID via PIX manager (local patient hapi store)
+           ├─ look up EHR ID via PIX manager (interceptor.pix)
            │     └─ if not found → provision new EHR on CDR
            ├─ convert resource to openEHR format via openFHIR POST /$toopenehr?format=canonical
            │     (FHIR Bundle sent directly as the body; the composition JSON comes back in
@@ -344,7 +392,7 @@ GET /fhir/AllergyIntolerance?patient=123
     │
     └─ rule matched (logged at INFO)
            │
-           ├─ resolve EHR ID via PIX manager (local patient HAPI store)
+           ├─ resolve EHR ID via PIX manager (interceptor.pix)
            │     └─ if not found → error (no provisioning for query path)
            ├─ build fhirPath (/ResourceType?remaining-params, patient excluded)
            ├─ call openFHIR /openfhir/toaql with templateId from matched rule
@@ -463,7 +511,7 @@ GET /fhir/Patient/123/$summary
     ├─ X-OpenEhrCdr: fhir → return HAPI's own IPS of its stored data; nothing below runs
     │
     ├─ read Patient from the local HAPI store
-    ├─ resolve EHR ID via PIX manager
+    ├─ resolve EHR ID via PIX manager (interceptor.pix)
     │
     ├─ call openFHIR /openfhir/toaql for /Patient/123/$summary with interceptor.ips.template-id
     │     └─ a single COMPOSITION AQL back for that template and EHR ID (a _query with rule "$summary"):

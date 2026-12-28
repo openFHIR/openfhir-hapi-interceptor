@@ -24,6 +24,11 @@ public class OpenEhrCdrRegistry {
         this.fileLoader = fileLoader;
     }
 
+    /** All configured CDRs, in file order. */
+    public List<OpenEhrCdrFileLoader.CdrEntry> entries() {
+        return fileLoader.load();
+    }
+
     /**
      * Returns the canonical CDR id that {@link #resolve(String)} would select.
      */

@@ -1,9 +1,11 @@
 package com.syntaric;
 
+import com.syntaric.auth.ClientCredentialsConfig;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,6 +43,31 @@ public class InterceptorProperties {
     private FhirCreateFilter fhirCreateFilter = new FhirCreateFilter();
     private FhirQueryFilter fhirQueryFilter = new FhirQueryFilter();
     private Ips ips = new Ips();
+    private Pix pix = new Pix();
+
+    /** Where the EHR ID that a patient has in each CDR is kept. */
+    @Data
+    public static class Pix {
+
+        public enum Mode {
+            /** On the Patient in this HAPI server only. */
+            LOCAL,
+            /** In a central IHE PIXm manager, with a copy on the Patient. */
+            PIXM
+        }
+
+        private Mode mode = Mode.LOCAL;
+        /** FHIR base URL of the PIX manager, e.g. {@code http://pix:8080/fhir}. Required for {@code pixm}. */
+        private String baseUrl;
+        /** Identifier system under which the PIX manager knows this server's Patient ids. Required for {@code pixm}. */
+        private String patientIdSystem;
+        /** Systems of the Patient identifiers to report along with an EHR ID, such as a national patient number. */
+        private List<String> reportedIdentifierSystems = new ArrayList<>();
+        /** Connect timeout, and the time to wait for each answer. */
+        private Duration timeout = Duration.ofSeconds(5);
+        /** Optional client_credentials token for the PIX manager. */
+        private ClientCredentialsConfig oauth2 = new ClientCredentialsConfig();
+    }
 
     @Data
     public static class Ips {
