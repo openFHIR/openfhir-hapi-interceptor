@@ -21,6 +21,8 @@ line it is compiled against is the one it is supported on.
 - `interceptor.pix.mode: pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and reports every EHR
   there, so that other systems can find a patient's EHRs too. The default, `local`, keeps them on the Patient in HAPI
   as before.
+- In `pixm` mode, a corrected patient identifier is reported for all of the Patient's EHRs. If one of the reports fails,
+  the update is rejected and the old identifier is reported again.
 - `ehrIdSystem` in the CDR registry file: the identifier system of a CDR's EHR IDs in the PIX manager.
 
 ### Changed

@@ -64,6 +64,10 @@ class PixmPixManagerTest {
     private Integer pixStatus;
     private String pixBody = "";
     private boolean feedDown;
+    /** Feeds that contain this value are stored, but answered with an error. */
+    private String unansweredFeed;
+    /** The PIX manager goes down after this many feeds. */
+    private int feedsLeft = Integer.MAX_VALUE;
     private boolean cdrBDown;
 
     private Patient stored;
@@ -278,6 +282,47 @@ class PixmPixManagerTest {
     }
 
     @Test
+    void patientIsFoundByTheCorrectedIdentifierOnly() {
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        final Patient after = stored.copy();
+        after.getIdentifier().get(0).setValue("999990020");
+
+        manager.onPatientUpdated(stored, after);
+        stored = after;
+
+        assertEquals(Optional.of("ehr-1"), manager.resolveEhrId("123", cdrA));
+        assertEquals(Optional.of("ehr-2"), manager.resolveEhrId("123", cdrB));
+        assertFalse(records().toString().contains(BSN_VALUE), records().toString());
+    }
+
+    @Test
+    void failedReportRestoresTheOldIdentifiersOfEveryEhr() {
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        final Map<String, List<String>> reported = records();
+        final Patient after = stored.copy();
+        after.getIdentifier().get(0).setValue("999990020");
+        unansweredFeed = "ehr-2";
+
+        assertThrows(PixException.class, () -> manager.onPatientUpdated(stored, after));
+
+        assertEquals(reported, records());
+        assertEquals(Optional.of("ehr-1"), manager.resolveEhrId("123", cdrA));
+    }
+
+    @Test
+    void theFirstFailureIsReportedWhenTheOldIdentifiersCannotBeRestored() {
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        final Patient after = stored.copy();
+        after.getIdentifier().get(0).setValue("999990020");
+        feedsLeft = 1;
+
+        final PixException e = assertThrows(PixException.class, () -> manager.onPatientUpdated(stored, after));
+
+        assertEquals("PIX manager feed failed with status 503", e.getMessage());
+        assertEquals(2, e.getSuppressed().length);
+    }
+
+    @Test
     void updateThatLeavesReportedIdentifiersAloneNeedsNoPixManager() {
         final Patient after = stored.copy();
         after.addName().setFamily("Changed");
@@ -398,12 +443,12 @@ class PixmPixManagerTest {
             final Map<String, String> query = Arrays.stream(exchange.getRequestURI().getRawQuery().split("&"))
                     .map(p -> p.split("=", 2))
                     .collect(Collectors.toMap(p -> p[0], p -> URLDecoder.decode(p[1], StandardCharsets.UTF_8)));
-            if (exchange.getRequestMethod().equals("PUT") && feedDown) {
+            if (exchange.getRequestMethod().equals("PUT") && (feedDown || feedsLeft-- <= 0)) {
                 respond(exchange, 503, "");
             } else if (exchange.getRequestMethod().equals("PUT") && path.equals("/pix/fhir/Patient")) {
                 pixRecords.put(query.get("identifier"),
                         new ArrayList<>(FHIR.newJsonParser().parseResource(Patient.class, body).getIdentifier()));
-                respond(exchange, 201, "");
+                respond(exchange, unansweredFeed != null && body.contains(unansweredFeed) ? 503 : 201, "");
             } else if (path.equals("/pix/fhir/Patient/$ihe-pix")) {
                 pixQuery(exchange, query.get("sourceIdentifier"), query.get("targetSystem"));
             } else {
@@ -421,6 +466,11 @@ class PixmPixManagerTest {
             outcome.addIssue().setSeverity(OperationOutcome.IssueSeverity.ERROR)
                     .setCode(OperationOutcome.IssueType.NOTFOUND);
             respond(exchange, 404, FHIR.newJsonParser().encodeResourceToString(outcome));
+            return;
+        }
+        // two values of a number that a person has only one of: these records can't be one person
+        if (known.stream().filter(id -> BSN.equals(id.getSystem())).map(Identifier::getValue).distinct().count() > 1) {
+            respond(exchange, 409, "");
             return;
         }
         final Parameters answer = new Parameters();

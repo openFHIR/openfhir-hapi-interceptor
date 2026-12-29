@@ -10,7 +10,9 @@ import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -108,15 +110,48 @@ public class PixmPixManager implements PixManager {
         return ehrIds;
     }
 
-    /** Reports the patient again when an identifier the PIX manager matches on was added, corrected or removed. */
+    /**
+     * Reports the patient again when an identifier the PIX manager matches on was added, corrected or removed.
+     *
+     * <p>All EHRs are looked up before the first one is reported. Between two reports, the PIX manager has the old
+     * identifiers in one record and the new ones in another, and may refuse to say whose they are.
+     *
+     * <p>If a report fails, HAPI rolls the update back, so the old identifiers are reported again.
+     */
     @Override
     public void onPatientUpdated(final Patient before, final Patient after) {
         if (before != null && reportedIdentifiers(before).equals(reportedIdentifiers(after))) {
             return;
         }
         final String patientId = after.getIdElement().getIdPart();
+        final Map<CdrEntry, String> ehrIds = new LinkedHashMap<>();
         for (final CdrEntry cdr : cdrRegistry.entries()) {
-            resolveEhrId(patientId, cdr).ifPresent(ehrId -> report(patientId, after, cdr, ehrId));
+            resolveEhrId(patientId, cdr).ifPresent(ehrId -> ehrIds.put(cdr, ehrId));
+        }
+
+        final List<CdrEntry> attempted = new ArrayList<>();
+        try {
+            ehrIds.forEach((cdr, ehrId) -> {
+                attempted.add(cdr);
+                report(patientId, after, cdr, ehrId);
+            });
+        } catch (final RuntimeException e) {
+            if (before != null) {
+                attempted.forEach(cdr -> restore(patientId, before, cdr, ehrIds.get(cdr), e));
+            }
+            throw e;
+        }
+    }
+
+    /** Also for the EHR whose report failed: the PIX manager may have stored it and only its answer got lost. */
+    private void restore(final String patientId, final Patient before, final CdrEntry cdr, final String ehrId,
+                         final RuntimeException cause) {
+        try {
+            report(patientId, before, cdr, ehrId);
+        } catch (final RuntimeException e) {
+            cause.addSuppressed(e);
+            log.error("The PIX manager may be left with the rejected identifiers of patient {} for its EHR in CDR '{}'. "
+                    + "Lookups for this patient can fail until that record is corrected there", patientId, cdr.getId());
         }
     }
 
