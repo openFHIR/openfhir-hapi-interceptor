@@ -298,6 +298,9 @@ What the interceptor sends:
   `local` mode there is no such protection: remove the EHR IDs when copying a Patient.
 - **The PIX manager must answer an unknown EHR ID with that `404`** when it is the `sourceIdentifier`. The interceptor
   takes a `200` to mean that the EHR was already reported for someone.
+- **An update that changes a reported identifier is all or nothing.** If one of the reports fails, the update is rejected
+  and the old identifiers are reported again. Only if that fails too, for example because the PIX manager went down in
+  between, can the PIX manager be left with both. The log names the patient and the CDR; correct that record there.
 - **Patients from before the switch** are reported with their existing EHR the next time data is stored for them.
   Until then, queries for them find no EHR.
 

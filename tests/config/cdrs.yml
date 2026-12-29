@@ -5,3 +5,9 @@
   basicAuth:
     username: ehrbase_restricted
     password: ehrbase_restricted
+
+# The same server under another name, for the tests that need a patient with EHRs in two CDRs.
+- id: second
+  name: EHRbase as a second CDR
+  baseUrl: http://ehrbase-test:8080/ehrbase/rest
+  ehrIdSystem: http://example.org/second/ehr-id

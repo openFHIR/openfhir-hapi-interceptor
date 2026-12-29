@@ -134,7 +134,13 @@ wait_for_http_status "http://localhost:4080/fhir/metadata" "200" "HAPI FHIR (pix
 
 PERSON_SYSTEM="http://example.org/person-number"
 EHR_SYSTEM="http://ehrbase-test:8080/ehrbase/rest/openehr/ehr-id"
+SECOND_EHR_SYSTEM="http://example.org/second/ehr-id"    # tests/config/cdrs.yml
 
+# lookup <person number> <ehr-id system> → the PIX manager's answer, HTTP status on the last line
+lookup() {
+    curl -s -w '\n%{http_code}' -G http://localhost:4081/fhir/Patient/\$ihe-pix \
+        --data-urlencode "sourceIdentifier=$PERSON_SYSTEM|$1" --data-urlencode "targetSystem=$2"
+}
 # create_patient <person number> → the response body, HTTP status on the last line
 create_patient() {
     curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/fhir+json' \
@@ -150,9 +156,7 @@ ehr_count() {
 FIRST=$(create_patient 1001)
 EHR_ID=$(ehr_id "$FIRST")
 [ -n "$EHR_ID" ] || fail "pixm: patient has no EHR identifier: $FIRST"
-curl -s -G http://localhost:4081/fhir/Patient/\$ihe-pix \
-    --data-urlencode "sourceIdentifier=$PERSON_SYSTEM|1001" --data-urlencode "targetSystem=$EHR_SYSTEM" \
-    | grep -q "\"$EHR_ID\"" || fail "pixm: the PIX manager does not know the new EHR"
+grep -q "\"$EHR_ID\"" <<< "$(lookup 1001 "$EHR_SYSTEM")" || fail "pixm: the PIX manager does not know the new EHR"
 ok "pixm: new EHR reported to the PIX manager"
 
 [ "$(ehr_id "$(create_patient 1001)")" = "$EHR_ID" ] || fail "pixm: a person registered twice got a second EHR"
@@ -166,6 +170,19 @@ COPY="$COPY $(curl -s "http://localhost:4080/fhir/Patient/$COPY_ID")"
 [ -n "$(ehr_id "$COPY")" ] || fail "pixm: a copied patient got no EHR: $COPY"
 ! grep -q "$EHR_ID" <<< "$COPY" || fail "pixm: a copied patient got the EHR of the original: $COPY"
 ok "pixm: a patient copied from another one gets its own EHR"
+
+TWO=$(curl -s -X POST -H 'Content-Type: application/fhir+json' -H 'X-OpenEhrCdr: local,second' \
+    -d "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"$PERSON_SYSTEM\",\"value\":\"1004\"}]}" \
+    http://localhost:4080/fhir/Patient | tr -d ' \n')
+TWO_ID=$(sed -n 's/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p' <<< "$TWO")
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/fhir+json' \
+    -d "${TWO/\"1004\"/\"1005\"}" "http://localhost:4080/fhir/Patient/$TWO_ID")
+[ "$STATUS" = 200 ] || fail "pixm: correcting the person number of a patient with two EHRs answered $STATUS, expected 200"
+for SYSTEM in "$EHR_SYSTEM" "$SECOND_EHR_SYSTEM"; do
+    grep -q targetIdentifier <<< "$(lookup 1005 "$SYSTEM")" || fail "pixm: no EHR in $SYSTEM for the corrected number"
+done
+[ "$(lookup 1004 "$EHR_SYSTEM" | tail -n1)" = 404 ] || fail "pixm: the old person number still finds the patient"
+ok "pixm: a corrected person number replaces the old one for the EHRs in both CDRs"
 
 BEFORE=$(ehr_count)
 docker compose stop -t 1 pix-manager
