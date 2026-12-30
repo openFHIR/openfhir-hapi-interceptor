@@ -16,6 +16,10 @@ line it is compiled against is the one it is supported on.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-30
+
+- **HAPI FHIR:** 8.4.0
+
 ### Added
 
 - `interceptor.pix.mode: pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and reports every EHR
@@ -117,7 +121,8 @@ line it is compiled against is the one it is supported on.
 - `GET /fhir/Patient/{id}/$summary` operation returning an International Patient Summary
   Bundle assembled from the CDR.
 
-[Unreleased]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/2.0.2...HEAD
+[Unreleased]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/2.1.0...HEAD
+[2.1.0]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/2.0.2...2.1.0
 [2.0.2]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/2.0.1...2.0.2
 [2.0.1]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/openFHIR/openfhir-hapi-interceptor/compare/1.1.0...2.0.0
