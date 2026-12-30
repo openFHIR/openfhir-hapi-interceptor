@@ -7,12 +7,27 @@ box "HAPI Integration Layer"
     participant "HAPI FHIR DB" as hapi
 end box
 
+participant "PIX manager\n(only with pix.mode: pixm)" as pix
 participant "openFHIR" as openfhir
 participant "openEHR CDR" as cdr
 
 consumer -> facade : FHIR Search Query\n(e.g. GET /fhir/AllergyIntolerance?patient=123)\n[X-OpenEhrCdr: <cdr-id>]
 
-facade -> hapi : PIX lookup — read Patient,\nfind EHR ID for target CDR
+alt interceptor.pix.mode: local (default)
+    facade -> hapi : read Patient,\nfind EHR ID for target CDR
+else interceptor.pix.mode: pixm
+    facade -> pix : ITI-83 GET /Patient/$ihe-pix\n(Patient id -> EHR ID in target CDR)
+    pix --> facade : EHR ID, or none
+    opt none for the Patient id
+        facade -> hapi : read Patient
+        facade -> pix : ITI-83 for each reported identifier\n(e.g. national patient number)
+        pix --> facade : EHR ID, or none
+    end
+end
+
+break EHR ID not found
+    facade --> consumer : 500 (a query never creates an EHR)
+end
 
 facade -> openfhir : POST /openfhir/toaql (templateId, ehrId, fhirPath)
 

@@ -8,6 +8,7 @@ box "HAPI Integration Layer"
 end box
 
 
+participant "PIX manager\n(only with pix.mode: pixm)" as pix
 participant "openFHIR" as openfhir
 participant "openEHR CDR" as cdr
 
@@ -15,7 +16,17 @@ consumer -> facade : GET /fhir/Patient/{id}/$summary
 
 facade -> hapi : read Patient by id
 
-facade -> facade : resolve EHR ID via PIX manager
+alt interceptor.pix.mode: local (default)
+    facade -> hapi : read Patient,\nfind EHR ID for target CDR
+else interceptor.pix.mode: pixm
+    facade -> pix : ITI-83 GET /Patient/$ihe-pix\n(Patient id -> EHR ID in target CDR)
+    pix --> facade : EHR ID, or none
+    opt none for the Patient id
+        facade -> hapi : read Patient
+        facade -> pix : ITI-83 for each reported identifier\n(e.g. national patient number)
+        pix --> facade : EHR ID, or none
+    end
+end
 
 facade -> openfhir : POST /openfhir/toaql (templateId, ehrId, /Patient/{id}/$summary)
 alt one COMPOSITION AQL for the template and EHR ID (a _query with rule "$summary")

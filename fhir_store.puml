@@ -8,17 +8,35 @@ box "HAPI Integration Layer"
 
 end box
 
+participant "PIX manager\n(only with pix.mode: pixm)" as pix
 participant "openFHIR" as openfhir
 participant "openEHR CDR" as cdr
 
 consumer -> facade : Store FHIR Resource
 
-facade -> hapi : PIX lookup — read Patient,\nfind EHR ID for target CDR
+alt interceptor.pix.mode: local (default)
+    facade -> hapi : read Patient,\nfind EHR ID for target CDR
+else interceptor.pix.mode: pixm
+    facade -> pix : ITI-83 GET /Patient/$ihe-pix\n(Patient id -> EHR ID in target CDR)
+    pix --> facade : EHR ID, or none
+    opt none for the Patient id
+        facade -> hapi : read Patient
+        facade -> pix : ITI-83 for each reported identifier\n(e.g. national patient number)
+        pix --> facade : EHR ID, or none
+    end
+end
 
-alt EHR ID not found
-    facade -> cdr : POST /ehr (create new EHR)
-    cdr --> facade : ehrId
-    facade -> hapi : update Patient with new ehrId identifier
+opt EHR ID not found
+    alt pixm, and the Patient has an EHR ID that was never reported
+        facade -> facade : use that EHR ID
+    else
+        facade -> cdr : POST /ehr (create new EHR)
+        cdr --> facade : ehrId
+    end
+    facade -> hapi : update Patient with ehrId identifier
+    opt interceptor.pix.mode: pixm
+        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers)
+    end
 end
 
 facade -> openfhir : POST /$toopenehr?format=canonical\n(FHIR Bundle as body)

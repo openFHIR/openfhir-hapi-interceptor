@@ -13,6 +13,10 @@ The translation between FHIR and openEHR formats is handled by
 [openFHIR](https://open-fhir.com/), a mapping service that converts FHIR resources to openEHR
 Compositions and vice versa using configurable template-based mappings.
 
+A patient has an EHR in each CDR. The interceptor creates those EHRs and keeps track of them, either on the
+Patient in HAPI or in a central IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/) patient identifier manager (PIX manager)
+that other systems can use too.
+
 > This is simply an interceptor designed to operate on an already running HAPI FHIR server. It is not intended to modify
 > or customize HAPI itself, but rather to make use of HAPI’s established request interception patterns. See "How to use it"
 > section before on how you can use it within your HAPI server.
@@ -25,11 +29,26 @@ Compositions and vice versa using configurable template-based mappings.
 
 ## How it works
 
+### Linking patients to their EHRs
+
+When a Patient is created, the interceptor gives it an EHR in each CDR named in the `X-OpenEhrCdr` header, or in the
+first configured CDR without that header. The flows below look that EHR ID up. `interceptor.pix.mode` sets where:
+
+- **`local`** (default): on the Patient in this HAPI server.
+- **`pixm`**: in a central PIX manager. The interceptor asks it before it creates an EHR, so that a person who already
+  has one there keeps it, and reports every EHR back, so that other systems can find it. When a reported identifier
+  of a Patient changes, such as a national patient number, that is reported too.
+
+If an EHR can't be looked up, created or reported, the Patient is not created. See
+[Patient identity](#patient-identity-interceptorpix) for the configuration and the details.
+
+![Patient flow](fhir_patient.png)
+
 ### Storing FHIR data in openEHR
 
 When a FHIR resource is posted with a profile that matches a configured list, the interceptor
 forwards it to openFHIR for conversion into an openEHR Composition, then stores it directly in the
-CDR. The resource never reaches HAPI's storage layer.
+CDR. The resource never reaches HAPI's storage layer. If the patient has no EHR in that CDR yet, one is created first.
 
 ![Store flow](fhir_store.png)
 
@@ -37,7 +56,8 @@ CDR. The resource never reaches HAPI's storage layer.
 
 When a FHIR search request matches a configured rule, the interceptor translates it to an openEHR
 AQL query via openFHIR, executes it against the CDR, then converts the results back to FHIR before
-returning them to the client. Again, HAPI is not involved.
+returning them to the client. HAPI's own search is not involved. A query never creates an EHR: if the patient has
+none in that CDR, it fails.
 
 ![Query flow](fhir_query.png)
 
@@ -318,7 +338,8 @@ routing them to an OpenEHR CDR instead of letting HAPI store them, when a config
 A request is intercepted when **all** of the following are true:
 
 1. The HTTP method is `POST`
-2. The `X-Target-CDR` request header is present and is not `fhir` (requests explicitly targeting HAPI pass through)
+2. The `X-OpenEhrCdr` request header is not `fhir` (requests explicitly targeting HAPI pass through). Without the header,
+   the first configured CDR is used
 3. The parsed FHIR resource has at least one entry in `meta.profile` that matches a URL in
    `interceptor.fhir-create-filter.intercepted-profiles`
 
@@ -332,7 +353,7 @@ entry resource is also checked in order.
 POST /fhir
     │
     ├─ not POST?                        → pass through to HAPI
-    ├─ no or "fhir" X-Target-CDR header? → pass through to HAPI
+    ├─ X-OpenEhrCdr header is "fhir"?   → pass through to HAPI
     ├─ body not parseable as FHIR?      → pass through to HAPI
     ├─ no configured profile matched?   → pass through to HAPI (logged at INFO)
     │
@@ -344,7 +365,8 @@ POST /fhir
            │           (e.g. Observation: subject → performer)
            │           filters to references of type Patient, returns first non-blank ID part
            ├─ look up EHR ID via PIX manager (interceptor.pix)
-           │     └─ if not found → provision new EHR on CDR
+           │     └─ if not found → provision new EHR on CDR, save its ID on the Patient
+           │           and, with interceptor.pix.mode: pixm, report it to the PIX manager
            ├─ convert resource to openEHR format via openFHIR POST /$toopenehr?format=canonical
            │     (FHIR Bundle sent directly as the body; the composition JSON comes back in
            │      Parameters.parameter[name=composition].valueString; engine warnings in the

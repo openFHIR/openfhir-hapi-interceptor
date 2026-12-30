@@ -1,0 +1,76 @@
+@startuml fhir_patient
+
+actor "FHIR Consumer/Source" as consumer
+
+box "HAPI Integration Layer"
+    participant "openFHIR HAPI Interceptor\n(this project)" as facade
+    participant "HAPI FHIR DB" as hapi
+end box
+
+participant "PIX manager\n(only with pix.mode: pixm)" as pix
+participant "openEHR CDR(s)" as cdr
+
+== Create a Patient ==
+
+consumer -> facade : POST /fhir/Patient\n[X-OpenEhrCdr: <cdr-id>, <cdr-id>, ...]
+
+opt interceptor.pix.mode: pixm
+    facade -> facade : remove EHR IDs the Patient was sent with
+end
+
+facade -> hapi : store Patient (not committed yet)
+
+opt interceptor.pix.mode: pixm
+    loop for each CDR in the header
+        facade -> pix : ITI-83 GET /Patient/$ihe-pix\n(Patient id, then each reported identifier)
+        pix --> facade : EHR ID, or none
+    end
+end
+
+loop for each CDR in the header
+    opt no EHR ID known
+        facade -> cdr : POST /ehr (create new EHR)
+        cdr --> facade : ehrId
+    end
+    facade -> hapi : save ehrId as identifier on the Patient
+end
+
+opt interceptor.pix.mode: pixm
+    loop for each CDR in the header
+        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers)
+    end
+end
+
+alt every step succeeded
+    facade -> hapi : commit
+    facade --> consumer : 201 (Patient with its EHR IDs)
+else any step failed
+    facade -> hapi : roll back
+    facade --> consumer : 500 (Patient not created)
+end
+
+== Change a reported identifier (interceptor.pix.mode: pixm) ==
+
+consumer -> facade : PUT /fhir/Patient/{id}
+
+facade -> hapi : update Patient (not committed yet)
+
+loop for each configured CDR
+    facade -> pix : ITI-83 GET /Patient/$ihe-pix
+    pix --> facade : EHR ID, or none
+end
+
+loop for each EHR found
+    facade -> pix : ITI-104 PUT /Patient?identifier=...\n(with the new identifiers)
+end
+
+alt every report succeeded
+    facade -> hapi : commit
+    facade --> consumer : 200
+else a report failed
+    facade -> pix : ITI-104 again for the EHRs tried so far,\nwith the old identifiers
+    facade -> hapi : roll back
+    facade --> consumer : 500 (Patient not updated)
+end
+
+@enduml
