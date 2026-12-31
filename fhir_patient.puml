@@ -37,7 +37,7 @@ end
 
 opt interceptor.pix.mode: pixm
     loop for each CDR in the header
-        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers)
+        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers,\nnames, birth date and gender)
     end
 end
 
@@ -49,7 +49,7 @@ else any step failed
     facade --> consumer : 500 (Patient not created)
 end
 
-== Change a reported identifier (interceptor.pix.mode: pixm) ==
+== Change a reported identifier, name, birth date or gender (interceptor.pix.mode: pixm) ==
 
 consumer -> facade : PUT /fhir/Patient/{id}
 
@@ -61,14 +61,14 @@ loop for each configured CDR
 end
 
 loop for each EHR found
-    facade -> pix : ITI-104 PUT /Patient?identifier=...\n(with the new identifiers)
+    facade -> pix : ITI-104 PUT /Patient?identifier=...\n(with the new details)
 end
 
 alt every report succeeded
     facade -> hapi : commit
     facade --> consumer : 200
 else a report failed
-    facade -> pix : ITI-104 again for the EHRs tried so far,\nwith the old identifiers
+    facade -> pix : ITI-104 again for the EHRs tried so far,\nwith the old details
     facade -> hapi : roll back
     facade --> consumer : 500 (Patient not updated)
 end

@@ -2,17 +2,19 @@
 
   PUT /fhir/Patient?identifier=<system>|<value>                            ITI-104 feed
   GET /fhir/Patient/$ihe-pix?sourceIdentifier=<s>|<v>&targetSystem=<uri>   ITI-83 query
-  GET /records                                                             what was fed, for assertions
+  GET /records                                                             the identifiers fed, for assertions
+  GET /demographics?identifier=<system>|<value>                            everything else in that record
 
 Records that share an identifier in a trusted domain (any domain that does not end in /ehr-id) belong to one
-person, and links are followed from there. Records with different person numbers are never one person: the
-query answers 409 when the source identifier is in two such records.
+person, and so do records with the same name, birth date and gender. Links are followed from there. Records with
+different person numbers are never one person: the query answers 409 when the source identifier is in two such records.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 records = {}  # feed key -> set of "system|value"
+demographics = {}  # feed key -> the Patient without its identifiers
 
 
 def person(record):
@@ -20,7 +22,8 @@ def person(record):
     found = set(record)
     while True:
         trusted = {t for t in found if not t.split("|")[0].endswith("/ehr-id")}
-        linked = found.union(*(ids for ids in records.values() if ids & trusted))
+        named = [demographics[k] for k, ids in records.items() if ids & trusted and "birthDate" in demographics[k]]
+        linked = found.union(*(ids for k, ids in records.items() if ids & trusted or demographics[k] in named))
         if linked == found:
             break
         found = linked
@@ -53,12 +56,15 @@ class Handler(BaseHTTPRequestHandler):
         key = parse_qs(url.query)["identifier"][0]
         status = 200 if key in records else 201
         records[key] = {f'{i["system"]}|{i["value"]}' for i in body["identifier"]}
+        demographics[key] = {k: v for k, v in sorted(body.items()) if k not in ("resourceType", "identifier")}
         self.answer(status, body)
 
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/records":
             return self.answer(200, {k: sorted(v) for k, v in records.items()})
+        if url.path == "/demographics":
+            return self.answer(200, demographics[parse_qs(url.query)["identifier"][0]])
         if url.path != "/fhir/Patient/$ihe-pix":
             return self.outcome(404, "processing")
         query = parse_qs(url.query)

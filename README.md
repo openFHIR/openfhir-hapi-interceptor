@@ -36,8 +36,9 @@ first configured CDR without that header. The flows below look that EHR ID up. `
 
 - **`local`** (default): on the Patient in this HAPI server.
 - **`pixm`**: in a central PIX manager. The interceptor asks it before it creates an EHR, so that a person who already
-  has one there keeps it, and reports every EHR back, so that other systems can find it. When a reported identifier
-  of a Patient changes, such as a national patient number, that is reported too.
+  has one there keeps it, and reports every EHR back, so that other systems can find it. The report has the Patient's
+  identifiers that you choose, such as a national patient number, and by default the names, birth date and gender. When
+  one of these changes, that is reported too.
 
 If an EHR can't be looked up, created or reported, the Patient is not created. See
 [Patient identity](#patient-identity-interceptorpix) for the configuration and the details.
@@ -100,7 +101,7 @@ RUN mvn dependency:go-offline
 COPY ./src /app/src
 RUN mvn clean package -DskipTests
 
-FROM hapiproject/hapi:v8.2.0-2
+FROM hapiproject/hapi:v8.4.0-3
 COPY --from=builder /app/target/*.jar /app/extra-classes/
 ENV HAPI_FHIR_IPS_ENABLED=true
 ```
@@ -289,7 +290,8 @@ A patient has a different EHR ID in each CDR. `interceptor.pix.mode` sets where 
 | `pixm` | a central patient identifier manager that supports IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/) |
 
 Use `pixm` when something other than this HAPI server, such as an openEHR federation gateway, also has to find a
-patient's EHRs. The Patient resource still gets a copy of each EHR ID, but the PIX manager's answer wins.
+patient's EHRs. The Patient resource still gets a copy of each EHR ID, but the PIX manager's answer wins. The copy only
+helps to choose if the PIX manager knows several EHRs.
 
 ```yaml
 interceptor:
@@ -306,6 +308,7 @@ interceptor:
 | `base-url` | yes | FHIR base URL of the PIX manager |
 | `patient-id-system` | yes | Identifier system under which the PIX manager knows this server's Patient ids |
 | `reported-identifier-systems` | no | Systems of the Patient identifiers to report with an EHR ID, such as a national patient number |
+| `report-demographics` | no | Whether to report the Patient's names, birth date and gender as well; default `true` |
 | `timeout` | no | Time to wait for a connection, and for each answer; default `5s` |
 | `oauth2.*` | no | Client credentials for the PIX manager, with the same keys as `openfhir.oauth2` |
 
@@ -314,22 +317,42 @@ What the interceptor sends:
 | When | Request |
 |---|---|
 | an EHR ID is needed | `GET /Patient/$ihe-pix?sourceIdentifier=<system>\|<value>&targetSystem=<ehrIdSystem>` (ITI-83), first with the Patient id, then with each reported identifier |
-| an EHR was created or linked, or a reported identifier of the Patient changed | `PUT /Patient?identifier=<ehrIdSystem>\|<EHR ID>` (ITI-104), one per CDR, with only the identifiers: EHR ID, Patient id and the reported ones |
+| an EHR was created or linked, or something that is reported of the Patient changed | `PUT /Patient?identifier=<ehrIdSystem>\|<EHR ID>` (ITI-104), one per CDR, with the identifiers (EHR ID, Patient id and the reported ones) and the names, birth date and gender |
 
+- **Names, birth date and gender go to the PIX manager by default**, as they are on the Patient. It can then match
+  patients on them, or look for a patient in another community. Nothing else of the Patient is sent, such as an address.
+  With `report-demographics: false` only identifiers are sent. PIXm requires a name, so there is one without a value
+  then, with the [reason](http://hl7.org/fhir/StructureDefinition/data-absent-reason) `masked`. A Patient without a name
+  is always reported with the reason `unknown`.
+- **Turning `report-demographics` on or off doesn't change what was reported before.** The PIX manager gets the names of an
+  existing Patient, or loses them, the next time that something reported of that Patient changes, or that an EHR is
+  linked to it.
 - **The PIX manager must know the identifier systems**: `patient-id-system`, the reported ones, and the `ehrIdSystem`
   of every CDR.
 - **No EHR is created unless the PIX manager says that there is none**: a `200` without a `targetIdentifier`, or a
   `404` with an `OperationOutcome` of code `not-found`. On any other answer, or none, the request fails. While the PIX
   manager is down, patients can't be created and openEHR data can't be stored or queried.
-- **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier.
+- **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier. Without one,
+  each registration gets an EHR.
+- **The PIX manager can link two such registrations**, for example by name, and then knows several EHRs for one person. Each
+  Patient keeps its own, as long as its EHR ID stays on the Patient:
+  - If the PIX manager answers with several EHRs in one CDR, the interceptor takes the one on the Patient, or else the only
+    one that isn't on the other Patient. If that doesn't settle it, the request fails.
+  - A change to one Patient isn't reported for an EHR that is on the other one.
+
+  A `PUT` without the EHR IDs removes them from the Patient. If both Patients lost theirs in a CDR, requests for them fail
+  there. With the EHRs in different CDRs, a change to one Patient is then also reported for the EHR of the one that lost its
+  EHR ID, and the PIX manager no longer finds that EHR for it. Send the EHR IDs along in a `PUT`, or set
+  `report-demographics: false` if you can have such registrations and the PIX manager matches on names.
 - **A copied Patient doesn't get the EHR of the original.** All EHR IDs that a new Patient is sent with are
   removed. If one is added later, or a copy already exists, storing data fails until the EHR ID is removed from the
   Patient. The interceptor can't tell if the original was never reported, because it is from before the switch. In
   `local` mode there is no such protection: remove the EHR IDs when copying a Patient.
 - **The PIX manager must answer an unknown EHR ID with that `404`** when it is the `sourceIdentifier`. The interceptor
   takes a `200` to mean that the EHR was already reported for someone.
-- **An update that changes a reported identifier is all or nothing.** If one of the reports fails, the update is rejected
-  and the old identifiers are reported again. Only if that fails too, for example because the PIX manager went down in
+- **An update that changes something reported is all or nothing.** That is a reported identifier, or with
+  `report-demographics` also a name, the birth date or the gender. If one of the reports fails, the update is rejected
+  and the Patient is reported again as it was. Only if that fails too, for example because the PIX manager went down in
   between, can the PIX manager be left with both. The log names the patient and the CDR; correct that record there.
 - **Patients from before the switch** are reported with their existing EHR the next time data is stored for them.
   Until then, queries for them find no EHR.

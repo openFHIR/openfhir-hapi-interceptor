@@ -35,7 +35,7 @@ opt EHR ID not found
     end
     facade -> hapi : update Patient with ehrId identifier
     opt interceptor.pix.mode: pixm
-        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers)
+        facade -> pix : ITI-104 PUT /Patient?identifier=...\n(EHR ID, Patient id, reported identifiers,\nnames, birth date and gender)
     end
 end
 

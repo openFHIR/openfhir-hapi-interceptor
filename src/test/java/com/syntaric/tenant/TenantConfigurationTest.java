@@ -30,6 +30,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,6 +100,22 @@ class TenantConfigurationTest {
         assertEquals(List.of(), orgC.getReportedIdentifierSystems());
         assertEquals("own", orgC.getOauth2().getClientSecret());
         assertEquals(ClientCredentialsConfig.AuthMethod.BODY, orgC.getOauth2().getAuthMethod());
+    }
+
+    @Test
+    void namesAreReportedUnlessTurnedOffForTheServerOrTheTenant() throws IOException {
+        assertTrue(new InterceptorProperties().getPix().getReportDemographics());
+
+        final InterceptorProperties properties = bind("""
+                interceptor:
+                  pix: {report-demographics: false}
+                  tenants:
+                    org-a: {cdrs: [local]}
+                    org-b: {cdrs: [better], pix: {report-demographics: true}}
+                """);
+        assertFalse(properties.getPix().getReportDemographics());
+        assertFalse(properties.getPix().with(properties.getTenants().get("org-a").getPix()).getReportDemographics());
+        assertTrue(properties.getPix().with(properties.getTenants().get("org-b").getPix()).getReportDemographics());
     }
 
     /** All that HAPI allows in a partition name: Spring Boot could have normalised it. */

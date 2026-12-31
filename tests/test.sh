@@ -184,6 +184,50 @@ done
 [ "$(lookup 1004 "$EHR_SYSTEM" | tail -n1)" = 404 ] || fail "pixm: the old person number still finds the patient"
 ok "pixm: a corrected person number replaces the old one for the EHRs in both CDRs"
 
+# named <person number> <family name> → a Patient with more than the PIX manager should get
+named() {
+    echo "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"$PERSON_SYSTEM\",\"value\":\"$1\"}],
+        \"name\":[{\"family\":\"$2\",\"given\":[\"Anna\"]}],\"gender\":\"female\",\"birthDate\":\"1970-05-01\",
+        \"address\":[{\"city\":\"Testdam\"}]}"
+}
+# demographics <ehr-id system> <EHR ID> → what the PIX manager got with that EHR, besides identifiers
+demographics() {
+    curl -s -G http://localhost:4081/demographics --data-urlencode "identifier=$1|$2"
+}
+NAMED=$(curl -s -X POST -H 'Content-Type: application/fhir+json' -d "$(named 1006 Testpatient)" http://localhost:4080/fhir/Patient | tr -d ' \n')
+NAMED_ID=$(sed -n 's/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p' <<< "$NAMED")
+NAMED_EHR=$(ehr_id "$NAMED")
+EXPECTED='{"birthDate": "1970-05-01", "gender": "female", "name": [{"family": "Testpatient", "given": ["Anna"]}]}'
+GOT=$(demographics "$EHR_SYSTEM" "$NAMED_EHR")
+[ "$GOT" = "$EXPECTED" ] || fail "pixm: the PIX manager got $GOT, expected $EXPECTED"
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/fhir+json' \
+    -d "${NAMED/Testpatient/Changed}" "http://localhost:4080/fhir/Patient/$NAMED_ID")
+[ "$STATUS" = 200 ] || fail "pixm: changing a name answered $STATUS, expected 200"
+GOT=$(demographics "$EHR_SYSTEM" "$NAMED_EHR")
+[ "$GOT" = "${EXPECTED/Testpatient/Changed}" ] || fail "pixm: after a changed name the PIX manager has $GOT"
+ok "pixm: names, birth date and gender are reported, also when they change"
+
+# register <family name> <CDR> → the same person as the last one with that name, but no identifier in common
+register() {
+    curl -s -X POST -H 'Content-Type: application/fhir+json' -H "X-OpenEhrCdr: $2" http://localhost:4080/fhir/Patient \
+        -d "{\"resourceType\":\"Patient\",\"name\":[{\"family\":\"$1\"}],\"gender\":\"female\",\"birthDate\":\"1970-05-01\"}" | tr -d ' \n'
+}
+for CDRS in "local $EHR_SYSTEM" "second $SECOND_EHR_SYSTEM"; do
+    ONE=$(register "Twice-${CDRS% *}" local); ONE_ID=$(sed -n 's/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p' <<< "$ONE")
+    TWO=$(register "Twice-${CDRS% *}" "${CDRS% *}"); TWO_EHR=$(ehr_id "$TWO")
+    [ -n "$TWO_EHR" ] && [ "$TWO_EHR" != "$(ehr_id "$ONE")" ] || fail "pixm: two registrations should have an EHR each: $TWO"
+    TWO_RECORD=$(curl -s http://localhost:4081/records | grep -o "\"${CDRS#* }|$TWO_EHR\": \[[^]]*\]")
+    STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:4080/fhir/AllergyIntolerance?patient=$ONE_ID")
+    [ "$STATUS" = 200 ] || fail "pixm: a query for a person registered twice answered $STATUS, expected 200"
+    STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/fhir+json' \
+        -d "${ONE/1970-05-01/1970-05-02}" "http://localhost:4080/fhir/Patient/$ONE_ID")
+    [ "$STATUS" = 200 ] || fail "pixm: changing one of two registrations answered $STATUS, expected 200"
+    grep -q 1970-05-02 <<< "$(demographics "$EHR_SYSTEM" "$(ehr_id "$ONE")")" || fail "pixm: the changed registration is not reported"
+    grep -q 1970-05-01 <<< "$(demographics "${CDRS#* }" "$TWO_EHR")" || fail "pixm: the other registration was reported as well"
+    grep -qF "$TWO_RECORD" <<< "$(curl -s http://localhost:4081/records)" || fail "pixm: the other registration lost its record"
+done
+ok "pixm: two registrations that the PIX manager links by name keep their own EHR and record"
+
 BEFORE=$(ehr_count)
 docker compose stop -t 1 pix-manager
 STATUS=$(create_patient 1002 | tail -n1)
@@ -255,6 +299,14 @@ grep -qF "$PERSON_SYSTEM|2002" <<< "$(record "$SECOND_EHR_SYSTEM" "$EHR_B")" || 
 [ "$(curl -s http://localhost:4081/records | grep -o '/ehr-id|[^"]*": \[' | wc -l)" = 2 ] || fail "tenants: an update in org-b added a record"
 ok "tenants: an update in one tenant reports nothing of the other"
 
+# org-b has report-demographics: false
+GOT=$(demographics "$EHR_SYSTEM" "$(ehr_id "$(in_tenant POST org-a/Patient "$(named 2004 Testpatient)")")")
+[ "$GOT" = "$EXPECTED" ] || fail "tenants: from org-a the PIX manager got $GOT, expected $EXPECTED"
+MASKED='{"name": [{"extension": [{"url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason", "valueCode": "masked"}]}]}'
+GOT=$(demographics "$SECOND_EHR_SYSTEM" "$(ehr_id "$(in_tenant POST org-b/Patient "$(named 2004 Testpatient)")")")
+[ "$GOT" = "$MASKED" ] || fail "tenants: from org-b the PIX manager got $GOT, expected $MASKED"
+ok "tenants: one tenant reports names, the other masks them"
+
 BEFORE=$(ehr_count)
 for WHERE in "org-b local" "DEFAULT second"; do
     REFUSED=$(in_tenant POST "${WHERE% *}/Patient" "$(person 2003)" -H "X-OpenEhrCdr: ${WHERE#* }")
@@ -302,5 +354,6 @@ echo -e "${CYAN}    • Patient reference injected on query results${RESET}"
 echo -e "${CYAN}    • \$summary operation → IPS Bundle with Composition + AI${RESET}"
 echo -e "${CYAN}    • \$summary with X-OpenEhrCdr: fhir → HAPI's own IPS of its stored data${RESET}"
 echo -e "${CYAN}    • Central PIX manager: EHRs reported and looked up, none created while it is down${RESET}"
+echo -e "${CYAN}    • Names, birth date and gender reported to the PIX manager, or masked${RESET}"
 echo -e "${CYAN}    • HAPI tenants: each with its own EHRs, PIX records, CDR and openEHR data${RESET}"
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"
