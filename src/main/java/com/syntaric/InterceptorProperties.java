@@ -92,6 +92,10 @@ public class InterceptorProperties {
         private String patientIdSystem;
         /** Systems of the Patient identifiers to report along with an EHR ID, such as a national patient number. */
         private List<String> reportedIdentifierSystems = new ArrayList<>();
+        /**
+         * Whether to report the names, birth date and gender of the Patient too. If not, a name is reported as masked.
+         */
+        private Boolean reportDemographics = true;
         /** Connect timeout, and the time to wait for each answer. */
         private Duration timeout = Duration.ofSeconds(5);
         /** Optional client_credentials token for the PIX manager. */
@@ -101,6 +105,7 @@ public class InterceptorProperties {
             final Pix unset = new Pix();
             unset.mode = null;
             unset.reportedIdentifierSystems = null;
+            unset.reportDemographics = null;
             unset.timeout = null;
             unset.oauth2 = ClientCredentialsConfig.unset();
             return unset;
@@ -114,6 +119,7 @@ public class InterceptorProperties {
             merged.patientIdSystem = ObjectUtils.defaultIfNull(own.patientIdSystem, patientIdSystem);
             merged.reportedIdentifierSystems =
                     ObjectUtils.defaultIfNull(own.reportedIdentifierSystems, reportedIdentifierSystems);
+            merged.reportDemographics = ObjectUtils.defaultIfNull(own.reportDemographics, reportDemographics);
             merged.timeout = ObjectUtils.defaultIfNull(own.timeout, timeout);
             merged.oauth2 = oauth2.with(own.oauth2);
             return merged;

@@ -12,18 +12,26 @@ import com.syntaric.openehr.OpenEhrCdrFileLoader;
 import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.r4.model.DateTimeType;
+import org.hl7.fhir.r4.model.DateType;
+import org.hl7.fhir.r4.model.Enumerations;
+import org.hl7.fhir.r4.model.HumanName;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -36,7 +44,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,6 +68,8 @@ class PixmPixManagerTest {
 
     /** The PIX manager's records: feed key to the identifiers fed under it. */
     private final Map<String, List<Identifier>> pixRecords = new HashMap<>();
+    /** The Patient last fed under each key. */
+    private final Map<String, Patient> feeds = new HashMap<>();
     private final List<String> authorizations = new ArrayList<>();
     private int ehrsCreated;
     /** Overrides the PIX manager's answers: status and body. */
@@ -323,9 +335,10 @@ class PixmPixManagerTest {
     }
 
     @Test
-    void updateThatLeavesReportedIdentifiersAloneNeedsNoPixManager() {
+    void updateThatChangesNothingReportedNeedsNoPixManager() {
+        nameAnna();
         final Patient after = stored.copy();
-        after.addName().setFamily("Changed");
+        after.addAddress().setCity("Changed");
         after.addIdentifier().setSystem("urn:test:not-reported").setValue("other");
         pixStatus = 503;
         assertDoesNotThrow(() -> manager.onPatientUpdated(stored, after));
@@ -338,6 +351,138 @@ class PixmPixManagerTest {
         after.getIdentifier().get(0).setValue("999990020");
         pixStatus = 503;
         assertThrows(PixException.class, () -> manager.onPatientUpdated(stored, after));
+    }
+
+    // ── names, birth date and gender ────────────────────────────────────────────────────────────
+
+    @Test
+    void namesBirthDateAndGenderAreReportedAsTheyAreAndNothingElse() {
+        nameAnna();
+
+        manager.provisionEhrs("123", List.of(cdrA));
+
+        final Patient expected = new Patient();
+        expected.setName(stored.getName());
+        expected.setBirthDateElement(stored.getBirthDateElement());
+        expected.setGenderElement(stored.getGenderElement());
+        assertEquals(json(expected), json(demographics("ehr-1")));
+    }
+
+    @Test
+    void withoutDemographicsTheNameIsMasked() {
+        nameAnna();
+        pix.setReportDemographics(false);
+
+        manager.provisionEhrs("123", List.of(cdrA));
+
+        assertEquals("{\"resourceType\":\"Patient\",\"name\":[" + absent("masked") + "]}", json(demographics("ehr-1")));
+    }
+
+    /** PIXm requires a name, or the reason why there is none. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPatientWithoutANameIsReportedWithAnUnknownOne(final boolean reportDemographics) {
+        stored.setBirthDateElement(new DateType("1970-05"));
+        pix.setReportDemographics(reportDemographics);
+
+        manager.provisionEhrs("123", List.of(cdrA));
+
+        assertEquals("{\"resourceType\":\"Patient\",\"name\":[" + absent("unknown") + "]"
+                + (reportDemographics ? ",\"birthDate\":\"1970-05\"}" : "}"), json(demographics("ehr-1")));
+    }
+
+    static Stream<Consumer<Patient>> demographicChanges() {
+        return Stream.of(
+                patient -> patient.getNameFirstRep().setFamily("Changed"),
+                patient -> patient.setName(null),
+                patient -> patient.setBirthDateElement(new DateType("1970-05-02")),
+                // the same day to HAPI, which compares dates without their precision
+                patient -> patient.getBirthDateElement().setValueAsString("1970-05"),
+                patient -> patient.setBirthDate(null),
+                patient -> patient.setGender(Enumerations.AdministrativeGender.OTHER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("demographicChanges")
+    void changedDemographicsAreReportedForEveryEhr(final Consumer<Patient> change) {
+        nameAnna();
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        final Map<String, List<String>> identifiers = records();
+        final Patient after = stored.copy();
+        change.accept(after);
+
+        manager.onPatientUpdated(stored, after);
+
+        final String reported = json(demographics("ehr-1"));
+        assertEquals(reported, json(demographics("ehr-2")));
+        assertEquals(after.hasName() ? after.getNameFirstRep().getFamily() : null,
+                demographics("ehr-1").getNameFirstRep().getFamily());
+        assertEquals(after.getBirthDateElement().asStringValue(),
+                demographics("ehr-1").getBirthDateElement().asStringValue());
+        assertEquals(after.getGender(), demographics("ehr-1").getGender());
+        assertEquals(identifiers, records());
+    }
+
+    @ParameterizedTest
+    @MethodSource("demographicChanges")
+    void withoutDemographicsAChangeOfThemNeedsNoPixManager(final Consumer<Patient> change) {
+        nameAnna();
+        stored.addName().setText("Anna");
+        pix.setReportDemographics(false);
+        final Patient after = stored.copy();
+        change.accept(after);
+        if (!after.hasName()) {
+            after.addName().setText("Anna");
+        }
+        pixStatus = 503;
+        assertDoesNotThrow(() -> manager.onPatientUpdated(stored, after));
+    }
+
+    @Test
+    void failedReportOfANameRestoresTheOldOneAndTellsNeither() {
+        nameAnna();
+        manager.provisionEhrs("123", List.of(cdrA, cdrB));
+        final String reported = json(demographics("ehr-1"));
+        final Patient after = stored.copy();
+        after.getNameFirstRep().setFamily("Changed");
+        unansweredFeed = "ehr-2";
+
+        final PixException e = assertThrows(PixException.class, () -> manager.onPatientUpdated(stored, after));
+
+        assertEquals(reported, json(demographics("ehr-1")));
+        assertEquals(reported, json(demographics("ehr-2")));
+        final StringWriter trace = new StringWriter();
+        e.printStackTrace(new PrintWriter(trace));
+        assertFalse(trace.toString().matches("(?s).*(Testpatient|Changed|1970).*"), trace.toString());
+    }
+
+    private void nameAnna() {
+        stored.addName().setFamily("Testpatient").addGiven("Anna").addGiven("Maria").addPrefix("dr.");
+        stored.addName().setUse(HumanName.NameUse.OLD).setText("Anna Voorbeeld")
+                .addExtension("urn:test:name-extension", new StringType("kept"));
+        stored.setBirthDateElement(new DateType("1970-05-01"));
+        stored.getBirthDateElement().addExtension("http://hl7.org/fhir/StructureDefinition/patient-birthTime",
+                new DateTimeType("1970-05-01T10:00:00+01:00"));
+        stored.setGender(Enumerations.AdministrativeGender.FEMALE);
+        stored.addAddress().setCity("not reported");
+        stored.addTelecom().setValue("not reported");
+        stored.setActive(true);
+    }
+
+    /** What was last fed for an EHR, without the identifiers. */
+    private Patient demographics(final String ehrId) {
+        final Patient fed = feeds.entrySet().stream().filter(feed -> feed.getKey().endsWith("|" + ehrId))
+                .map(Map.Entry::getValue).findFirst().orElseThrow().copy();
+        return fed.setIdentifier(null);
+    }
+
+    private static String json(final Patient patient) {
+        return FHIR.newJsonParser().encodeResourceToString(patient);
+    }
+
+    private static String absent(final String reason) {
+        return "{\"extension\":[{\"url\":\"http://hl7.org/fhir/StructureDefinition/data-absent-reason\","
+                + "\"valueCode\":\"" + reason + "\"}]}";
     }
 
     // ── configuration ───────────────────────────────────────────────────────────────────────────
@@ -446,8 +591,9 @@ class PixmPixManagerTest {
             if (exchange.getRequestMethod().equals("PUT") && (feedDown || feedsLeft-- <= 0)) {
                 respond(exchange, 503, "");
             } else if (exchange.getRequestMethod().equals("PUT") && path.equals("/pix/fhir/Patient")) {
-                pixRecords.put(query.get("identifier"),
-                        new ArrayList<>(FHIR.newJsonParser().parseResource(Patient.class, body).getIdentifier()));
+                final Patient fed = FHIR.newJsonParser().parseResource(Patient.class, body);
+                feeds.put(query.get("identifier"), fed);
+                pixRecords.put(query.get("identifier"), new ArrayList<>(fed.getIdentifier()));
                 respond(exchange, unansweredFeed != null && body.contains(unansweredFeed) ? 503 : 201, "");
             } else if (path.equals("/pix/fhir/Patient/$ihe-pix")) {
                 pixQuery(exchange, query.get("sourceIdentifier"), query.get("targetSystem"));

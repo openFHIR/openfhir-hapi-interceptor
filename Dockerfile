@@ -7,7 +7,7 @@ RUN mvn dependency:go-offline
 COPY ./src /app/src
 RUN mvn clean package -DskipTests
 
-FROM hapiproject/hapi:v8.2.0-2
+FROM hapiproject/hapi:v8.4.0-3
 
 COPY --from=builder /app/target/*.jar /app/extra-classes/
 ENV HAPI_FHIR_IPS_ENABLED=true

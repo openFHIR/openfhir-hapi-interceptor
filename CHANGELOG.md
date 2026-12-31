@@ -31,7 +31,18 @@ line it is compiled against is the one it is supported on.
 
 ### Changed
 
-- With tenants turned on in HAPI, the server doesn't start until `interceptor.tenants` is configured. Nothing changes on
+- **In `pixm` mode, the PIX manager now gets the names, birth date and gender of Patients.** Before, it got identifiers
+  only. To keep it that way, set `interceptor.pix.report-demographics: false` before you upgrade; a tenant can have its own
+  value. The name is then reported without a value, as `masked`.
+  - Patients from before the upgrade are reported with their name the next time one of these, or a reported identifier,
+    changes.
+  - If the PIX manager matches on names, it can now link two registrations of one person that have an EHR each. Requests
+    for them can then fail, or the PIX manager can lose the EHR of one of them. Check the README before you upgrade, under
+    *Patient identity*.
+  - Changing a name, birth date or gender now needs the PIX manager. If it can't be reported, the update is rejected, as
+    was already the case for a reported identifier.
+- The `Dockerfile` is based on HAPI 8.4.0, the version that the interceptor is built against. It was 8.2.0.
+- With tenants turned on in HAPI, the server doesn't start until `interceptor.tenants` is configured. This changes nothing for
   a server without tenants.
 
 ## [2.1.0] - 2026-12-30

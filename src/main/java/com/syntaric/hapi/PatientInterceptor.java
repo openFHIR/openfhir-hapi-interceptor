@@ -84,7 +84,7 @@ public class PatientInterceptor {
         }
     }
 
-    /** Keeps a central PIX manager in step with changed patient identifiers; a failure rejects the update. */
+    /** Keeps a central PIX manager in step with the changes to a patient; a failure rejects the update. */
     @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED)
     public void onPatientUpdated(final IBaseResource before, final IBaseResource after,
                                  final RequestDetails requestDetails) {
@@ -96,8 +96,8 @@ public class PatientInterceptor {
             tenantPixManager.onPatientUpdated(before instanceof Patient previous ? previous : null, patient);
         } catch (final Exception e) {
             final String patientId = patient.getIdElement().getIdPart();
-            log.error("Could not report the changed identifiers of patient {} — aborting patient update", patientId, e);
-            throw new InternalErrorException("Failed to report the changed identifiers of patient " + patientId + " to the PIX manager", e);
+            log.error("Could not report the changes to patient {} — aborting patient update", patientId, e);
+            throw new InternalErrorException("Failed to report the changes to patient " + patientId + " to the PIX manager", e);
         }
     }
 

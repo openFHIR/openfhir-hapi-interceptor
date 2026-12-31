@@ -6,6 +6,7 @@ import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -26,6 +28,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public class PixmPixManager implements PixManager {
+
+    private static final String DATA_ABSENT_REASON = "http://hl7.org/fhir/StructureDefinition/data-absent-reason";
 
     private final PixmClient client;
     private final LocalPixManager local;
@@ -114,16 +118,17 @@ public class PixmPixManager implements PixManager {
     }
 
     /**
-     * Reports the patient again when an identifier the PIX manager matches on was added, corrected or removed.
+     * Reports the patient again when something that the PIX manager gets was added, corrected or removed.
      *
      * <p>All EHRs are looked up before the first one is reported. Between two reports, the PIX manager has the old
      * identifiers in one record and the new ones in another, and may refuse to say whose they are.
      *
-     * <p>If a report fails, HAPI rolls the update back, so the old identifiers are reported again.
+     * <p>If a report fails, HAPI rolls the update back, so the patient is reported again as before the update.
      */
     @Override
     public void onPatientUpdated(final Patient before, final Patient after) {
-        if (before != null && reportedIdentifiers(before).equals(reportedIdentifiers(after))) {
+        if (before != null && reportedIdentifiers(before).equals(reportedIdentifiers(after))
+                && sameDemographics(demographics(before), demographics(after))) {
             return;
         }
         final String patientId = after.getIdElement().getIdPart();
@@ -153,7 +158,7 @@ public class PixmPixManager implements PixManager {
             report(patientId, before, cdr, ehrId);
         } catch (final RuntimeException e) {
             cause.addSuppressed(e);
-            log.error("The PIX manager may be left with the rejected identifiers of patient {} for its EHR in CDR '{}'. "
+            log.error("The PIX manager may be left with the rejected details of patient {} for its EHR in CDR '{}'. "
                     + "Lookups for this patient can fail until that record is corrected there", patientId, cdr.getId());
         }
     }
@@ -175,13 +180,37 @@ public class PixmPixManager implements PixManager {
 
     private void report(final String patientId, final Patient patient, final CdrEntry cdr, final String ehrId) {
         final Identifier key = new Identifier().setSystem(cdr.getEhrIdSystem()).setValue(ehrId);
-        final Patient feed = new Patient();
+        final Patient feed = demographics(patient);
         feed.addIdentifier(key);
         feed.addIdentifier().setSystem(properties.getPatientIdSystem()).setValue(patientId);
         reportedIdentifiers(patient).forEach(token ->
                 feed.addIdentifier().setSystem(token.system()).setValue(token.value()));
         client.feed(key, feed);
         log.info("Reported the EHR of patient {} in CDR '{}' to the PIX manager", patientId, cdr.getId());
+    }
+
+    /**
+     * What is reported besides identifiers. PIXm requires a name, or the reason why there is none.
+     */
+    private Patient demographics(final Patient patient) {
+        final Patient demographics = new Patient();
+        if (!patient.hasName()) {
+            demographics.addName().addExtension(DATA_ABSENT_REASON, new CodeType("unknown"));
+        }
+        if (Boolean.TRUE.equals(properties.getReportDemographics())) {
+            patient.getName().forEach(name -> demographics.addName(name.copy()));
+            demographics.setBirthDateElement(patient.getBirthDateElement().copy());
+            demographics.setGenderElement(patient.getGenderElement().copy());
+        } else if (patient.hasName()) {
+            demographics.addName().addExtension(DATA_ABSENT_REASON, new CodeType("masked"));
+        }
+        return demographics;
+    }
+
+    /** {@code equalsDeep} takes the birth dates 1970 and 1970-01-01 for the same. */
+    private static boolean sameDemographics(final Patient one, final Patient other) {
+        return one.equalsDeep(other) && Objects.equals(one.getBirthDateElement().asStringValue(),
+                other.getBirthDateElement().asStringValue());
     }
 
     private record Token(String system, String value) {
