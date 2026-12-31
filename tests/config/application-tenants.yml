@@ -1,0 +1,17 @@
+# The last run of test.sh: HAPI with two tenants, each with its own CDR and its own Patient ids in the PIX manager.
+# Loaded on top of application.yml with the Spring profile `tenants`.
+hapi:
+  fhir:
+    partitioning:
+      request_tenant_partitioning_mode: true
+
+interceptor:
+  tenants:
+    org-a:
+      cdrs: [local]
+      pix:
+        patient-id-system: http://hapi:8080/fhir/org-a/Patient
+    org-b:
+      cdrs: [second]
+      pix:
+        patient-id-system: http://hapi:8080/fhir/org-b/Patient

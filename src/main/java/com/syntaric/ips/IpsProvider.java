@@ -13,11 +13,13 @@ import com.syntaric.InterceptorProperties;
 import com.syntaric.PixManager;
 import com.syntaric.openehr.OpenEhrAqlUtil;
 import com.syntaric.openehr.OpenEhrCdrClient;
+import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import com.syntaric.openfhir.OpenFhirClient;
 import com.syntaric.openfhir.OpenFhirException;
 import com.syntaric.openfhir.aql.ToAqlRequest;
 import com.syntaric.openfhir.aql.ToAqlResponse;
+import com.syntaric.tenant.RequestTenant;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.hl7.fhir.r4.model.*;
@@ -99,18 +101,21 @@ public class IpsProvider {
         }
 
         // (2) get patient
-        final Patient patient = daoRegistry.<Patient>getResourceDao(Patient.class)
-                .read(patientId, new SystemRequestDetails());
+        final String tenant = RequestTenant.of(requestDetails);
+        final SystemRequestDetails patientRequest = new SystemRequestDetails();
+        patientRequest.setTenantId(tenant);
+        final Patient patient = daoRegistry.<Patient>getResourceDao(Patient.class).read(patientId, patientRequest);
 
         // (3) resolve EHR ID
-        final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);
-        final String ehrId = pixManager.resolveEhrId(patientIdPart, openEhrCdrRegistry.resolveEntry(cdrName))
+        final CdrEntry cdr = openEhrCdrRegistry.resolveEntry(tenant, cdrName);
+        final String ehrId = pixManager.forTenant(tenant).resolveEhrId(patientIdPart, cdr)
                 .orElseThrow(() -> new IllegalStateException(
-                        "No EHR ID found for patient " + patientIdPart + " on CDR '" + resolvedCdrName + "'"));
+                        "No EHR ID found for patient " + patientIdPart + " on CDR '" + cdr.getId() + "'"));
 
         // (4) /openfhir/toaql and the CDR — one AQL configured in openFHIR for the whole summary; else, or when it
         // finds nothing, AQLs for each fhir path
-        final OpenEhrCdrClient cdrClient = openEhrCdrRegistry.resolve(cdrName);
+        final OpenEhrCdrClient cdrClient =
+                new OpenEhrCdrClient(cdr.getBaseUrl(), cdr.getOauth2(), cdr.getBasicAuth());
         final List<JsonNode> allRows = configuredSummaryRows(patientIdPart, ehrId, cdrClient, reqId)
                 .orElseGet(() -> sectionRows(ehrId, cdrClient, reqId));
 

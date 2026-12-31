@@ -8,9 +8,12 @@ services:
       - "4080:8080"
     volumes:
       - ./config/application.yml:/app/config/application.yml:ro
+      - ./config/application-tenants.yml:/app/config/application-tenants.yml:ro
       - ./config/cdrs.yml:/etc/cdrs.yml:ro
     environment:
-      # test.sh runs the collection in local mode, then restarts HAPI with PIX_MODE=pixm
+      # test.sh runs the collection in local mode, then restarts HAPI with PIX_MODE=pixm, and then also with
+      # HAPI_PROFILE=tenants
+      SPRING_PROFILES_ACTIVE: ${HAPI_PROFILE:-}
       INTERCEPTOR_PIX_MODE: ${PIX_MODE:-local}
       INTERCEPTOR_PIX_BASEURL: http://pix-manager:8080/fhir
       INTERCEPTOR_PIX_PATIENTIDSYSTEM: http://hapi:8080/fhir/Patient
