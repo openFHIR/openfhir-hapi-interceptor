@@ -290,7 +290,8 @@ A patient has a different EHR ID in each CDR. `interceptor.pix.mode` sets where 
 | `pixm` | a central patient identifier manager that supports IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/) |
 
 Use `pixm` when something other than this HAPI server, such as an openEHR federation gateway, also has to find a
-patient's EHRs. The Patient resource still gets a copy of each EHR ID, but the PIX manager's answer wins.
+patient's EHRs. The Patient resource still gets a copy of each EHR ID, but the PIX manager's answer wins. The copy only
+helps to choose if the PIX manager knows several EHRs.
 
 ```yaml
 interceptor:
@@ -333,15 +334,16 @@ What the interceptor sends:
   manager is down, patients can't be created and openEHR data can't be stored or queried.
 - **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier. Without one,
   each registration gets an EHR.
-- **A PIX manager that matches on names can link two such registrations**, without a shared identifier. The interceptor
-  can't tell which EHR is whose then:
-  - With both EHRs in one CDR, storing, querying, `$summary` and changes to something reported fail for both Patients,
-    until the PIX manager no longer links them.
-  - With the EHRs in different CDRs, a change to one Patient is also reported for the EHR of the other, with the details of
-    the first. The PIX manager then no longer finds that EHR for the other Patient.
+- **The PIX manager can link two such registrations**, for example by name, and then knows several EHRs for one person. Each
+  Patient keeps its own, as long as its EHR ID stays on the Patient:
+  - If the PIX manager answers with several EHRs in one CDR, the interceptor takes the one on the Patient, or else the only
+    one that isn't on the other Patient. If that doesn't settle it, the request fails.
+  - A change to one Patient isn't reported for an EHR that is on the other one.
 
-  Set `report-demographics: false` if you can have such registrations and the PIX manager matches on names. Tenants don't
-  affect each other this way, because each has its own CDRs.
+  A `PUT` without the EHR IDs removes them from the Patient. If both Patients lost theirs in a CDR, requests for them fail
+  there. With the EHRs in different CDRs, a change to one Patient is then also reported for the EHR of the one that lost its
+  EHR ID, and the PIX manager no longer finds that EHR for it. Send the EHR IDs along in a `PUT`, or set
+  `report-demographics: false` if you can have such registrations and the PIX manager matches on names.
 - **A copied Patient doesn't get the EHR of the original.** All EHR IDs that a new Patient is sent with are
   removed. If one is added later, or a copy already exists, storing data fails until the EHR ID is removed from the
   Patient. The interceptor can't tell if the original was never reported, because it is from before the switch. In

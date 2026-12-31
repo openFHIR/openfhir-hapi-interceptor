@@ -207,6 +207,27 @@ GOT=$(demographics "$EHR_SYSTEM" "$NAMED_EHR")
 [ "$GOT" = "${EXPECTED/Testpatient/Changed}" ] || fail "pixm: after a changed name the PIX manager has $GOT"
 ok "pixm: names, birth date and gender are reported, also when they change"
 
+# register <family name> <CDR> → the same person as the last one with that name, but no identifier in common
+register() {
+    curl -s -X POST -H 'Content-Type: application/fhir+json' -H "X-OpenEhrCdr: $2" http://localhost:4080/fhir/Patient \
+        -d "{\"resourceType\":\"Patient\",\"name\":[{\"family\":\"$1\"}],\"gender\":\"female\",\"birthDate\":\"1970-05-01\"}" | tr -d ' \n'
+}
+for CDRS in "local $EHR_SYSTEM" "second $SECOND_EHR_SYSTEM"; do
+    ONE=$(register "Twice-${CDRS% *}" local); ONE_ID=$(sed -n 's/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p' <<< "$ONE")
+    TWO=$(register "Twice-${CDRS% *}" "${CDRS% *}"); TWO_EHR=$(ehr_id "$TWO")
+    [ -n "$TWO_EHR" ] && [ "$TWO_EHR" != "$(ehr_id "$ONE")" ] || fail "pixm: two registrations should have an EHR each: $TWO"
+    TWO_RECORD=$(curl -s http://localhost:4081/records | grep -o "\"${CDRS#* }|$TWO_EHR\": \[[^]]*\]")
+    STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:4080/fhir/AllergyIntolerance?patient=$ONE_ID")
+    [ "$STATUS" = 200 ] || fail "pixm: a query for a person registered twice answered $STATUS, expected 200"
+    STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/fhir+json' \
+        -d "${ONE/1970-05-01/1970-05-02}" "http://localhost:4080/fhir/Patient/$ONE_ID")
+    [ "$STATUS" = 200 ] || fail "pixm: changing one of two registrations answered $STATUS, expected 200"
+    grep -q 1970-05-02 <<< "$(demographics "$EHR_SYSTEM" "$(ehr_id "$ONE")")" || fail "pixm: the changed registration is not reported"
+    grep -q 1970-05-01 <<< "$(demographics "${CDRS#* }" "$TWO_EHR")" || fail "pixm: the other registration was reported as well"
+    grep -qF "$TWO_RECORD" <<< "$(curl -s http://localhost:4081/records)" || fail "pixm: the other registration lost its record"
+done
+ok "pixm: two registrations that the PIX manager links by name keep their own EHR and record"
+
 BEFORE=$(ehr_count)
 docker compose stop -t 1 pix-manager
 STATUS=$(create_patient 1002 | tail -n1)

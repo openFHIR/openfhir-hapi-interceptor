@@ -11,6 +11,7 @@ import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +25,8 @@ import java.util.stream.Collectors;
  * an openEHR federation gateway) can find them too.
  *
  * <p>The patient in the HAPI store still gets a copy of each EHR ID, as in {@link LocalPixManager}, for
- * clients that read it there. The PIX manager's answer always wins over the copy.
+ * clients that read it there. The PIX manager's answer wins over the copy, which only helps to choose if the
+ * PIX manager knows several EHRs.
  */
 @Slf4j
 public class PixmPixManager implements PixManager {
@@ -53,19 +55,56 @@ public class PixmPixManager implements PixManager {
      */
     @Override
     public Optional<String> resolveEhrId(final String patientId, final CdrEntry cdr) {
-        final Optional<String> byPatientId =
-                client.findIdentifier(properties.getPatientIdSystem(), patientId, cdr.getEhrIdSystem());
-        if (byPatientId.isPresent()) {
-            return byPatientId;
+        return resolveEhrId(patientId, null, cdr);
+    }
+
+    /** @param before the patient before the update that is going on, or null if there is none */
+    private Optional<String> resolveEhrId(final String patientId, final Patient before, final CdrEntry cdr) {
+        final Set<String> byPatientId = Set.copyOf(
+                client.findIdentifiers(properties.getPatientIdSystem(), patientId, cdr.getEhrIdSystem()));
+        if (!byPatientId.isEmpty()) {
+            return Optional.of(ownEhrId(patientId, before, cdr, byPatientId));
         }
-        final Set<String> ehrIds = reportedIdentifiers(local.readPatient(patientId)).stream()
-                .flatMap(id -> client.findIdentifier(id.system(), id.value(), cdr.getEhrIdSystem()).stream())
+        final Set<Set<String>> byIdentifier = reportedIdentifiers(local.readPatient(patientId)).stream()
+                .map(id -> Set.copyOf(client.findIdentifiers(id.system(), id.value(), cdr.getEhrIdSystem())))
+                .filter(ehrIds -> !ehrIds.isEmpty())
                 .collect(Collectors.toSet());
-        if (ehrIds.size() > 1) {
+        if (byIdentifier.size() > 1) {
             throw new PixException("The identifiers of patient " + patientId + " belong to different EHRs in CDR '"
                     + cdr.getId() + "'");
         }
-        return ehrIds.stream().findFirst();
+        return byIdentifier.stream().findFirst().map(ehrIds -> ownEhrId(patientId, before, cdr, ehrIds));
+    }
+
+    /**
+     * The one of these EHRs that is this patient's. There are several if a person is registered here more than once
+     * with an EHR each, and the PIX manager links the registrations, for example by name.
+     */
+    private String ownEhrId(final String patientId, final Patient before, final CdrEntry cdr,
+                            final Set<String> ehrIds) {
+        if (ehrIds.size() == 1) {
+            return ehrIds.iterator().next();
+        }
+        final Patient patient = before != null ? before : local.readPatient(patientId);
+        final List<String> own = ehrIds.stream()
+                .filter(ehrId -> !isOfAnotherRegistration(patientId, patient, cdr, ehrId)).toList();
+        final Optional<String> copy = LocalPixManager.ehrIdOf(patient, cdr).filter(ehrIds::contains);
+        if (copy.isPresent() && own.contains(copy.get())) {
+            return copy.get();
+        }
+        if (copy.isPresent() || own.size() != 1) {
+            throw new PixException("The PIX manager knows " + ehrIds.size() + " EHRs in CDR '" + cdr.getId()
+                    + "' for patient " + patientId + ", and the patients here don't tell which one it is");
+        }
+        return own.get(0);
+    }
+
+    /** Whether another patient has this EHR, without a reported identifier in common. With one, they share the EHR. */
+    private boolean isOfAnotherRegistration(final String patientId, final Patient patient, final CdrEntry cdr,
+                                            final String ehrId) {
+        final Set<Token> identifiers = reportedIdentifiers(patient);
+        return local.otherPatientsWith(patientId, cdr, ehrId).stream()
+                .anyMatch(other -> Collections.disjoint(identifiers, reportedIdentifiers(other)));
     }
 
     /**
@@ -123,6 +162,8 @@ public class PixmPixManager implements PixManager {
      * <p>All EHRs are looked up before the first one is reported. Between two reports, the PIX manager has the old
      * identifiers in one record and the new ones in another, and may refuse to say whose they are.
      *
+     * <p>An EHR that was found through a link to another registration has a record of that one. It is left alone.
+     *
      * <p>If a report fails, HAPI rolls the update back, so the patient is reported again as before the update.
      */
     @Override
@@ -132,9 +173,18 @@ public class PixmPixManager implements PixManager {
             return;
         }
         final String patientId = after.getIdElement().getIdPart();
+        final Patient known = before != null ? before : after;
         final Map<CdrEntry, String> ehrIds = new LinkedHashMap<>();
         for (final CdrEntry cdr : cdrRegistry.entries(tenant)) {
-            resolveEhrId(patientId, cdr).ifPresent(ehrId -> ehrIds.put(cdr, ehrId));
+            resolveEhrId(patientId, before, cdr).ifPresent(ehrId -> {
+                if (LocalPixManager.ehrIdOf(known, cdr).filter(ehrId::equals).isPresent()
+                        || !isOfAnotherRegistration(patientId, known, cdr, ehrId)) {
+                    ehrIds.put(cdr, ehrId);
+                } else {
+                    log.info("The changes to patient {} are not reported for CDR '{}': the EHR that the PIX manager "
+                            + "knows there is of another patient", patientId, cdr.getId());
+                }
+            });
         }
 
         final List<CdrEntry> attempted = new ArrayList<>();

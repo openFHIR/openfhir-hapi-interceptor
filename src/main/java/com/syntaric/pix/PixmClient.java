@@ -40,21 +40,16 @@ public class PixmClient {
     }
 
     /**
-     * ITI-83: the identifier that the patient known as {@code sourceSystem|sourceValue} has in
-     * {@code targetSystem}.
+     * ITI-83: the identifiers that the patient known as {@code sourceSystem|sourceValue} has in
+     * {@code targetSystem}. More than one if the PIX manager links several records.
      *
      * @return empty only when the PIX manager says so: it doesn't know the source identifier, or knows no
      * target identifier for it
      * @throws PixException for every other answer, and for no answer at all
      */
-    public Optional<String> findIdentifier(final String sourceSystem, final String sourceValue,
-                                           final String targetSystem) {
-        final List<String> values = lookup(sourceSystem, sourceValue, targetSystem).orElse(List.of());
-        if (values.size() > 1) {
-            throw new PixException("PIX manager knows " + values.size() + " identifiers in " + targetSystem
-                    + " for one patient");
-        }
-        return values.stream().findFirst();
+    public List<String> findIdentifiers(final String sourceSystem, final String sourceValue,
+                                        final String targetSystem) {
+        return lookup(sourceSystem, sourceValue, targetSystem).orElse(List.of());
     }
 
     /**

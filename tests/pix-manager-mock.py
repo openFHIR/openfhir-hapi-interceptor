@@ -6,8 +6,8 @@
   GET /demographics?identifier=<system>|<value>                            everything else in that record
 
 Records that share an identifier in a trusted domain (any domain that does not end in /ehr-id) belong to one
-person, and links are followed from there. Records with different person numbers are never one person: the
-query answers 409 when the source identifier is in two such records.
+person, and so do records with the same name, birth date and gender. Links are followed from there. Records with
+different person numbers are never one person: the query answers 409 when the source identifier is in two such records.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +22,8 @@ def person(record):
     found = set(record)
     while True:
         trusted = {t for t in found if not t.split("|")[0].endswith("/ehr-id")}
-        linked = found.union(*(ids for ids in records.values() if ids & trusted))
+        named = [demographics[k] for k, ids in records.items() if ids & trusted and "birthDate" in demographics[k]]
+        linked = found.union(*(ids for k, ids in records.items() if ids & trusted or demographics[k] in named))
         if linked == found:
             break
         found = linked

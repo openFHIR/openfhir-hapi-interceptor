@@ -2,7 +2,9 @@ package com.syntaric.pix;
 
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.param.TokenParam;
 import com.syntaric.PixManager;
 import com.syntaric.openehr.Constants;
 import com.syntaric.openehr.OpenEhrCdrClient;
@@ -65,6 +67,15 @@ public class LocalPixManager implements PixManager {
 
     Patient readPatient(final String patientId) {
         return patientDao().read(new IdType("Patient", patientId), systemRequest());
+    }
+
+    /** The patients other than this one that have the EHR ID. */
+    List<Patient> otherPatientsWith(final String patientId, final CdrEntry cdr, final String ehrId) {
+        return patientDao().searchForResources(SearchParameterMap.newSynchronous("identifier",
+                        new TokenParam(Constants.EHRID_SYSTEM, ehrId)), systemRequest()).stream()
+                .filter(patient -> !patientId.equals(patient.getIdElement().getIdPart()))
+                .filter(patient -> ehrIdOf(patient, cdr).filter(ehrId::equals).isPresent())
+                .toList();
     }
 
     static Optional<String> ehrIdOf(final Patient patient, final CdrEntry cdr) {
