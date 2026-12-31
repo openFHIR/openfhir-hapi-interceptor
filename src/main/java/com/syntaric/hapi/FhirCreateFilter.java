@@ -6,6 +6,7 @@ import com.syntaric.openehr.OpenEhrCdrClient;
 import com.syntaric.openehr.OpenEhrCdrFileLoader;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import com.syntaric.openfhir.OpenFhirClient;
+import com.syntaric.tenant.RequestTenant;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
@@ -44,17 +45,20 @@ public class FhirCreateFilter implements Filter {
     private final OpenEhrCdrRegistry openEhrCdrRegistry;
     private final PixManager pixManager;
     private final com.syntaric.InterceptorProperties properties;
+    private final RequestTenant requestTenant;
 
     public FhirCreateFilter(final FhirContext fhirContext,
                             final OpenFhirClient openFhirClient,
                             final OpenEhrCdrRegistry openEhrCdrRegistry,
                             final PixManager pixManager,
-                            final com.syntaric.InterceptorProperties properties) {
+                            final com.syntaric.InterceptorProperties properties,
+                            final RequestTenant requestTenant) {
         this.fhirContext = fhirContext;
         this.openFhirClient = openFhirClient;
         this.openEhrCdrRegistry = openEhrCdrRegistry;
         this.pixManager = pixManager;
         this.properties = properties;
+        this.requestTenant = requestTenant;
     }
 
     @Override
@@ -110,7 +114,7 @@ public class FhirCreateFilter implements Filter {
             }
         } catch (final Exception e) {
             log.error("Failed to forward resource to OpenEHR CDR", e);
-            httpResponse.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            httpResponse.setStatus(RequestTenant.statusOf(e, properties));
             httpResponse.setContentType("application/json;charset=UTF-8");
             httpResponse.getWriter().write(buildErrorJson(e));
         }
@@ -119,8 +123,10 @@ public class FhirCreateFilter implements Filter {
     }
 
     private String forwardToOpenEhr(final IBaseResource resource, final HttpServletRequest servletRequest, final String reqId) {
+        final String tenant = requestTenant.of(servletRequest);
+        final PixManager tenantPixManager = pixManager.forTenant(tenant);
         final String cdrName = servletRequest.getHeader(OpenEhrCdrRegistry.TARGET_CDR_HEADER);
-        final OpenEhrCdrFileLoader.CdrEntry cdrEntry = openEhrCdrRegistry.resolveEntry(cdrName);
+        final OpenEhrCdrFileLoader.CdrEntry cdrEntry = openEhrCdrRegistry.resolveEntry(tenant, cdrName);
         final String resolvedCdrName = cdrEntry.getId();
         final OpenEhrCdrClient cdrClient = new OpenEhrCdrClient(cdrEntry.getBaseUrl(), cdrEntry.getOauth2(), cdrEntry.getBasicAuth());
 
@@ -131,7 +137,7 @@ public class FhirCreateFilter implements Filter {
 
         final String ehrId;
         try {
-            ehrId = pixManager.ensureEhr(patientId, cdrEntry);
+            ehrId = tenantPixManager.ensureEhr(patientId, cdrEntry);
         } catch (final Exception e) {
             throw new IllegalStateException(
                     "Failed to resolve/provision EHR ID for patient " + patientId + " on CDR '" + resolvedCdrName + "': " + e.getMessage(), e);

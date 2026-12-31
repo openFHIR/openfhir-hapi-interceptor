@@ -6,10 +6,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.syntaric.PixManager;
 import com.syntaric.openehr.OpenEhrAqlUtil;
 import com.syntaric.openehr.OpenEhrCdrClient;
+import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import com.syntaric.openehr.OpenEhrCdrRegistry;
 import com.syntaric.openfhir.OpenFhirClient;
 import com.syntaric.openfhir.aql.ToAqlRequest;
 import com.syntaric.openfhir.aql.ToAqlResponse;
+import com.syntaric.tenant.RequestTenant;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -52,6 +54,7 @@ public class FhirQueryFilter implements Filter {
     private final OpenEhrAqlUtil openEhrAqlUtil;
     private final FhirContext fhirContext;
     private final com.syntaric.InterceptorProperties properties;
+    private final RequestTenant requestTenant;
 
     @Autowired
     public FhirQueryFilter(final PixManager pixManager,
@@ -59,13 +62,26 @@ public class FhirQueryFilter implements Filter {
                            final OpenFhirClient openFhirClient,
                            final OpenEhrAqlUtil openEhrAqlUtil,
                            final FhirContext fhirContext,
-                           final com.syntaric.InterceptorProperties properties) {
+                           final com.syntaric.InterceptorProperties properties,
+                           final RequestTenant requestTenant) {
         this.pixManager = pixManager;
         this.openEhrCdrRegistry = openEhrCdrRegistry;
         this.openFhirClient = openFhirClient;
         this.openEhrAqlUtil = openEhrAqlUtil;
         this.fhirContext = fhirContext;
         this.properties = properties;
+        this.requestTenant = requestTenant;
+    }
+
+    /** A filter for a server without tenants. */
+    public FhirQueryFilter(final PixManager pixManager,
+                           final OpenEhrCdrRegistry openEhrCdrRegistry,
+                           final OpenFhirClient openFhirClient,
+                           final OpenEhrAqlUtil openEhrAqlUtil,
+                           final FhirContext fhirContext,
+                           final com.syntaric.InterceptorProperties properties) {
+        this(pixManager, openEhrCdrRegistry, openFhirClient, openEhrAqlUtil, fhirContext, properties,
+                new RequestTenant(null, properties));
     }
 
     @Override
@@ -110,7 +126,7 @@ public class FhirQueryFilter implements Filter {
             httpResponse.flushBuffer();
         } catch (final Exception e) {
             log.error("Query interception failed for {} patient={}", httpRequest.getRequestURI(), patientId, e);
-            httpResponse.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            httpResponse.setStatus(RequestTenant.statusOf(e, properties));
             httpResponse.setContentType("application/json;charset=UTF-8");
             httpResponse.getWriter().write("{\"error\":\"" + jsonEscape(e.getMessage()) + "\"}");
             httpResponse.flushBuffer();
@@ -126,11 +142,12 @@ public class FhirQueryFilter implements Filter {
                 (incomingReqId != null && !incomingReqId.isBlank()) ? incomingReqId : UUID.randomUUID().toString();
 
         final String cdrName = httpRequest.getHeader(OpenEhrCdrRegistry.TARGET_CDR_HEADER);
-        final String resolvedCdrName = openEhrCdrRegistry.resolveName(cdrName);
+        final String tenant = requestTenant.of(httpRequest);
+        final CdrEntry cdr = openEhrCdrRegistry.resolveEntry(tenant, cdrName);
 
-        final String ehrId = pixManager.resolveEhrId(patientId, openEhrCdrRegistry.resolveEntry(cdrName))
+        final String ehrId = pixManager.forTenant(tenant).resolveEhrId(patientId, cdr)
                 .orElseThrow(() -> new IllegalStateException(
-                        "No EHR ID found for patient " + patientId + " on CDR '" + resolvedCdrName + "'"));
+                        "No EHR ID found for patient " + patientId + " on CDR '" + cdr.getId() + "'"));
 
         // build fhirPath: /ResourceType + any query params except "patient"
         final String fhirPath = buildFhirPath(httpRequest, resourceType);
@@ -145,7 +162,8 @@ public class FhirQueryFilter implements Filter {
         }
 
         // step 2 — execute AQLs against CDR
-        final OpenEhrCdrClient cdrClient = openEhrCdrRegistry.resolve(cdrName);
+        final OpenEhrCdrClient cdrClient =
+                new OpenEhrCdrClient(cdr.getBaseUrl(), cdr.getOauth2(), cdr.getBasicAuth());
         final List<JsonNode> allRows = new ArrayList<>();
         String templateId = null;
         for (final ToAqlResponse.AqlResponse aqlResponse : toAqlResponse.getAqls()) {

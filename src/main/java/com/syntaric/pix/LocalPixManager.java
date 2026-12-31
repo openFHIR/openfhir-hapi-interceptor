@@ -24,9 +24,12 @@ import java.util.Optional;
 public class LocalPixManager implements PixManager {
 
     private final DaoRegistry daoRegistry;
+    private final String tenant;
 
-    public LocalPixManager(final DaoRegistry daoRegistry) {
+    /** @param tenant the HAPI tenant that the patients are in, or {@code null} on a server without tenants */
+    public LocalPixManager(final DaoRegistry daoRegistry, final String tenant) {
         this.daoRegistry = daoRegistry;
+        this.tenant = tenant;
     }
 
     /**
@@ -55,13 +58,13 @@ public class LocalPixManager implements PixManager {
         final Patient patient = readPatient(patientId);
         patient.getIdentifier().removeIf(id -> isEhrIdOf(id, cdr));
         patient.addIdentifier(identifier);
-        patientDao().update(patient, new SystemRequestDetails());
+        patientDao().update(patient, systemRequest());
         log.info("Patient {} linked to an EHR in CDR '{}'", patientId, cdr.getId());
         return identifier;
     }
 
     Patient readPatient(final String patientId) {
-        return patientDao().read(new IdType("Patient", patientId), new SystemRequestDetails());
+        return patientDao().read(new IdType("Patient", patientId), systemRequest());
     }
 
     static Optional<String> ehrIdOf(final Patient patient, final CdrEntry cdr) {
@@ -74,6 +77,13 @@ public class LocalPixManager implements PixManager {
     private static boolean isEhrIdOf(final Identifier identifier, final CdrEntry cdr) {
         return Constants.EHRID_SYSTEM.equals(identifier.getSystem())
                 && cdr.getId().equals(identifier.getAssigner().getDisplay());
+    }
+
+    /** With tenants on, HAPI refuses a system request that names none. */
+    private SystemRequestDetails systemRequest() {
+        final SystemRequestDetails request = new SystemRequestDetails();
+        request.setTenantId(tenant);
+        return request;
     }
 
     private IFhirResourceDao<Patient> patientDao() {

@@ -31,13 +31,16 @@ public class PixmPixManager implements PixManager {
     private final LocalPixManager local;
     private final OpenEhrCdrRegistry cdrRegistry;
     private final InterceptorProperties.Pix properties;
+    private final String tenant;
 
-    public PixmPixManager(final PixmClient client, final LocalPixManager local,
-                          final OpenEhrCdrRegistry cdrRegistry, final InterceptorProperties.Pix properties) {
+    /** @param tenant the HAPI tenant that the patients are in, or {@code null} on a server without tenants */
+    public PixmPixManager(final PixmClient client, final LocalPixManager local, final OpenEhrCdrRegistry cdrRegistry,
+                          final InterceptorProperties.Pix properties, final String tenant) {
         this.client = client;
         this.local = local;
         this.cdrRegistry = cdrRegistry;
         this.properties = properties;
+        this.tenant = tenant;
     }
 
     /**
@@ -125,7 +128,7 @@ public class PixmPixManager implements PixManager {
         }
         final String patientId = after.getIdElement().getIdPart();
         final Map<CdrEntry, String> ehrIds = new LinkedHashMap<>();
-        for (final CdrEntry cdr : cdrRegistry.entries()) {
+        for (final CdrEntry cdr : cdrRegistry.entries(tenant)) {
             resolveEhrId(patientId, cdr).ifPresent(ehrId -> ehrIds.put(cdr, ehrId));
         }
 

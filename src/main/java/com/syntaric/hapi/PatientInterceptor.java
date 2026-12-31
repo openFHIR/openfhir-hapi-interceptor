@@ -43,9 +43,9 @@ public class PatientInterceptor {
     }
 
     @Hook(Pointcut.STORAGE_PRESTORAGE_RESOURCE_CREATED)
-    public void beforePatientCreated(final IBaseResource resource) {
+    public void beforePatientCreated(final IBaseResource resource, final RequestDetails requestDetails) {
         if (resource instanceof Patient patient) {
-            pixManager.beforePatientCreated(patient);
+            pixManager.forTenant(tenantOf(requestDetails)).beforePatientCreated(patient);
         }
     }
 
@@ -55,6 +55,8 @@ public class PatientInterceptor {
             return;
         }
 
+        final String tenant = tenantOf(requestDetails);
+        final PixManager tenantPixManager = pixManager.forTenant(tenant);
         final String patientId = patient.getIdElement().getIdPart();
         log.info("Patient {} created, provisioning EHR record", patientId);
 
@@ -64,12 +66,12 @@ public class PatientInterceptor {
                 ? cdrHeader.split(",")
                 : new String[]{null};
         final List<CdrEntry> cdrs = Arrays.stream(cdrNames)
-                .map(name -> openEhrCdrRegistry.resolveEntry(name != null ? name.trim() : null))
+                .map(name -> openEhrCdrRegistry.resolveEntry(tenant, name != null ? name.trim() : null))
                 .distinct()
                 .toList();
 
         try {
-            for (final Identifier ehrId : pixManager.provisionEhrs(patientId, cdrs)) {
+            for (final Identifier ehrId : tenantPixManager.provisionEhrs(patientId, cdrs)) {
                 // the response shows what was saved: an EHR ID that the patient was sent with has been replaced
                 patient.getIdentifier().removeIf(id -> ehrId.getSystem().equals(id.getSystem())
                         && ehrId.getAssigner().getDisplay().equals(id.getAssigner().getDisplay()));
@@ -84,16 +86,23 @@ public class PatientInterceptor {
 
     /** Keeps a central PIX manager in step with changed patient identifiers; a failure rejects the update. */
     @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED)
-    public void onPatientUpdated(final IBaseResource before, final IBaseResource after) {
+    public void onPatientUpdated(final IBaseResource before, final IBaseResource after,
+                                 final RequestDetails requestDetails) {
         if (!(after instanceof Patient patient)) {
             return;
         }
+        final PixManager tenantPixManager = pixManager.forTenant(tenantOf(requestDetails));
         try {
-            pixManager.onPatientUpdated(before instanceof Patient previous ? previous : null, patient);
+            tenantPixManager.onPatientUpdated(before instanceof Patient previous ? previous : null, patient);
         } catch (final Exception e) {
             final String patientId = patient.getIdElement().getIdPart();
             log.error("Could not report the changed identifiers of patient {} — aborting patient update", patientId, e);
             throw new InternalErrorException("Failed to report the changed identifiers of patient " + patientId + " to the PIX manager", e);
         }
+    }
+
+    /** {@code null} on a server without tenants, and for an internal HAPI call that comes without a request. */
+    private static String tenantOf(final RequestDetails requestDetails) {
+        return requestDetails == null ? null : requestDetails.getTenantId();
     }
 }

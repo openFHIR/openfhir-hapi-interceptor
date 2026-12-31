@@ -16,6 +16,24 @@ line it is compiled against is the one it is supported on.
 
 ## [Unreleased]
 
+### Added
+
+- `interceptor.tenants`: support for HAPI tenants (`hapi.fhir.partitioning.request_tenant_partitioning_mode: true`). Each
+  tenant has its own CDRs, and in `pixm` mode its own identity towards the PIX manager, or a PIX manager of its own. What
+  a tenant leaves out of its `pix` is taken from `interceptor.pix`. Before, creating a Patient in a tenant failed with a
+  `500` (`HAPI-1319`).
+  - A request uses the CDRs of its tenant only. Without `X-OpenEhrCdr` that is the tenant's first CDR; the name of any
+    other CDR is a `400`.
+  - In a tenant that isn't in `interceptor.tenants`, creating or updating a Patient, and storing, querying or summarising
+    openEHR data, is a `400`. That includes `DEFAULT`.
+  - HAPI's background jobs, such as bulk `$import` and an asynchronous `$hapi.fhir.merge`, can't write Patients in a
+    tenant.
+
+### Changed
+
+- With tenants turned on in HAPI, the server doesn't start until `interceptor.tenants` is configured. Nothing changes on
+  a server without tenants.
+
 ## [2.1.0] - 2026-12-30
 
 - **HAPI FHIR:** 8.4.0

@@ -1,5 +1,6 @@
 package com.syntaric;
 
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import com.syntaric.openehr.OpenEhrCdrFileLoader.CdrEntry;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
@@ -12,6 +13,20 @@ import java.util.Optional;
  * {@code interceptor.pix.mode} selects the implementation, see {@link com.syntaric.pix.PixConfiguration}.
  */
 public interface PixManager {
+
+    /**
+     * The manager for the patients of one HAPI tenant. Patient ids, CDRs and the identity towards a PIX manager are
+     * the tenant's own there.
+     *
+     * @param tenant the tenant of the request, or {@code null} on a server without tenants
+     * @throws InvalidRequestException if the interceptor isn't configured for that tenant
+     */
+    default PixManager forTenant(final String tenant) {
+        if (tenant != null) {
+            throw new InvalidRequestException("This server has tenants, but interceptor.tenants is not configured");
+        }
+        return this;
+    }
 
     /**
      * The patient's EHR ID in the given CDR.

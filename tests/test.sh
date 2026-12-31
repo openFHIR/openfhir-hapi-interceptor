@@ -191,6 +191,101 @@ STATUS=$(create_patient 1002 | tail -n1)
 [ "$(ehr_count)" = "$BEFORE" ] || fail "pixm: an EHR was created with the PIX manager down"
 ok "pixm: no EHR is created while the PIX manager is down"
 
+# ── Step 6: HAPI tenants (tests/config/application-tenants.yml) ──────────────
+# org-a has CDR 'local', org-b has CDR 'second'. The PIX manager starts again without any records.
+log "Restarting HAPI with two tenants..."
+PIX_MODE=pixm HAPI_PROFILE=tenants docker compose up -d hapi pix-manager
+wait_for_http "http://localhost:4081/records" "PIX manager" 60
+wait_for_http_status "http://localhost:4080/fhir/metadata" "200" "HAPI FHIR (tenants)" 240
+
+# in_tenant <method> <tenant>[/path] <body, or ''> [curl option...] → the response in one line, HTTP status on the last
+in_tenant() {
+    local method=$1 path=$2 body=$3
+    shift 3
+    curl -s -w '\n%{http_code}' -X "$method" -H 'Content-Type: application/fhir+json' ${body:+-d "$body"} "$@" \
+        "http://localhost:4080/fhir/$path" | tr -d '\r' | sed 's/^ *//; s/": /":/g' | awk 'NR > 1 { printf "%s", last } { last = $0 } END { print ""; print last }'
+}
+status_of()  { tail -n1 <<< "$1"; }
+body_of()    { head -n1 <<< "$1"; }
+patient_id() { sed -n '1s/.*"resourceType":"Patient","id":"\([^"]*\)".*/\1/p' <<< "$1"; }
+person()     { echo "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"$PERSON_SYSTEM\",\"value\":\"$1\"}]}"; }
+# record <ehr-id system> <EHR ID> → the identifiers that the PIX manager has with that EHR
+record() { curl -s http://localhost:4081/records | tr -d ' \n' | grep -o "\"$1|$2\":\[[^]]*\]" || true; }
+# compositions <EHR ID> → how many compositions the EHR has
+compositions() {
+    docker exec ehrbase-postgres-test psql -U postgres -d ehrbase -Atc \
+        "select count(distinct vo_id) from ehr.comp_version where ehr_id = '$1'"
+}
+# allergy <patient id> → a Bundle that goes to openEHR
+allergy() {
+    echo '{"resourceType":"Bundle","type":"transaction","entry":[{"request":{"method":"POST","url":"AllergyIntolerance"},
+        "resource":{"resourceType":"AllergyIntolerance",
+            "meta":{"profile":["http://nictiz.nl/fhir/StructureDefinition/zib-AllergyIntolerance"]},
+            "clinicalStatus":{"coding":[{"system":"http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical","code":"active"}]},
+            "verificationStatus":{"coding":[{"system":"http://terminology.hl7.org/CodeSystem/allergyintolerance-verification","code":"confirmed"}]},
+            "category":["biologic"],"criticality":"high",
+            "code":{"coding":[{"system":"http://snomed.info/sct","code":"288328004","display":"Bee venom"}]},
+            "patient":{"reference":"Patient/'"$1"'"},"onsetDateTime":"2008-11-08"}}]}'
+}
+
+for PARTITION in "1 org-a" "2 org-b"; do
+    CREATED=$(in_tenant POST 'DEFAULT/$partition-management-create-partition' "{\"resourceType\":\"Parameters\",\"parameter\":[
+        {\"name\":\"id\",\"valueInteger\":${PARTITION% *}},{\"name\":\"name\",\"valueCode\":\"${PARTITION#* }\"}]}")
+    [ "$(status_of "$CREATED")" = 200 ] || fail "tenants: creating partition ${PARTITION#* } failed: $CREATED"
+done
+
+IN_A=$(in_tenant POST org-a/Patient "$(person 2001)")
+IN_B=$(in_tenant POST org-b/Patient "$(person 2001)")
+EHR_A=$(ehr_id "$IN_A"); ID_A=$(patient_id "$IN_A")
+EHR_B=$(ehr_id "$IN_B"); ID_B=$(patient_id "$IN_B")
+[ -n "$EHR_A" ] && [ -n "$ID_A" ] || fail "tenants: the patient in org-a has no EHR: $IN_A"
+[ -n "$EHR_B" ] && [ -n "$ID_B" ] || fail "tenants: the patient in org-b has no EHR: $IN_B"
+[ "$EHR_A" != "$EHR_B" ] || fail "tenants: the same person got one EHR in two tenants"
+RECORD_A=$(record "$EHR_SYSTEM" "$EHR_A")
+RECORD_B=$(record "$SECOND_EHR_SYSTEM" "$EHR_B")
+grep -qF "/org-a/Patient|$ID_A\"" <<< "$RECORD_A" || fail "tenants: org-a's EHR is not reported under org-a: $RECORD_A"
+grep -qF "/org-b/Patient|$ID_B\"" <<< "$RECORD_B" || fail "tenants: org-b's EHR is not reported under org-b: $RECORD_B"
+ok "tenants: the same person in two tenants has two EHRs and two records in the PIX manager"
+
+UPDATED=$(body_of "$IN_B")
+UPDATED=$(in_tenant PUT "org-b/Patient/$ID_B" "${UPDATED/\"2001\"/\"2002\"}")
+[ "$(status_of "$UPDATED")" = 200 ] || fail "tenants: correcting the person number in org-b failed: $UPDATED"
+grep -qF "$PERSON_SYSTEM|2002" <<< "$(record "$SECOND_EHR_SYSTEM" "$EHR_B")" || fail "tenants: org-b's corrected number is not reported"
+[ "$(record "$EHR_SYSTEM" "$EHR_A")" = "$RECORD_A" ] || fail "tenants: an update in org-b changed org-a's record"
+[ "$(curl -s http://localhost:4081/records | grep -o '/ehr-id|[^"]*": \[' | wc -l)" = 2 ] || fail "tenants: an update in org-b added a record"
+ok "tenants: an update in one tenant reports nothing of the other"
+
+BEFORE=$(ehr_count)
+for WHERE in "org-b local" "DEFAULT second"; do
+    REFUSED=$(in_tenant POST "${WHERE% *}/Patient" "$(person 2003)" -H "X-OpenEhrCdr: ${WHERE#* }")
+    [ "$(status_of "$REFUSED")" = 400 ] || fail "tenants: a patient in ${WHERE% *} with CDR '${WHERE#* }' was not refused: $REFUSED"
+done
+[ "$(ehr_count)" = "$BEFORE" ] || fail "tenants: a refused patient got an EHR"
+LEFT=$(in_tenant GET "org-b/Patient?identifier=2003&_summary=count" '' -H 'Cache-Control: no-cache')
+grep -q '"total":0' <<< "$LEFT" || fail "tenants: a refused patient was stored: $LEFT"
+ok "tenants: the CDR of another tenant, and a tenant without configuration, are refused"
+
+STORED=$(in_tenant POST org-b "$(allergy "$ID_B")")
+[ "$(status_of "$STORED")" = 201 ] || fail "tenants: storing an allergy in org-b failed: $STORED"
+[ "$(compositions "$EHR_B")" = 1 ] || fail "tenants: the allergy is not in org-b's EHR"
+STATUS=$(status_of "$(in_tenant POST org-b "$(allergy "$ID_B")" -H 'X-OpenEhrCdr: local')")
+[ "$STATUS" = 400 ] || fail "tenants: storing in the CDR of another tenant answered $STATUS, expected 400"
+STATUS=$(status_of "$(in_tenant POST org-a "$(allergy "$ID_B")")")
+[ "$STATUS" -ge 400 ] || fail "tenants: storing for a patient of another tenant answered $STATUS"
+[ "$(compositions "$EHR_A") $(compositions "$EHR_B")" = "0 1" ] || fail "tenants: a refused allergy was stored"
+ok "tenants: openEHR data is stored in the EHR of the tenant only"
+
+FOUND=$(in_tenant GET "org-b/AllergyIntolerance?patient=$ID_B" '')
+grep -qF "\"reference\":\"Patient/$ID_B\"" <<< "$FOUND" || fail "tenants: org-b does not find its allergy: $FOUND"
+SUMMARY=$(in_tenant GET "org-b/Patient/$ID_B/\$summary" '')
+[ "$(status_of "$SUMMARY")" = 200 ] || fail "tenants: \$summary failed in org-b: $SUMMARY"
+grep -q '"resourceType":"AllergyIntolerance"' <<< "$SUMMARY" || fail "tenants: org-b's allergy is not in its \$summary: $SUMMARY"
+for READ in "AllergyIntolerance?patient=$ID_B" "Patient/$ID_B/\$summary"; do
+    STATUS=$(status_of "$(in_tenant GET "org-a/$READ" '')")
+    [ "$STATUS" -ge 400 ] || fail "tenants: org-a reads org-b's patient, $READ answered $STATUS"
+done
+ok "tenants: a query and \$summary find the data in its own tenant only"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"
@@ -207,4 +302,5 @@ echo -e "${CYAN}    • Patient reference injected on query results${RESET}"
 echo -e "${CYAN}    • \$summary operation → IPS Bundle with Composition + AI${RESET}"
 echo -e "${CYAN}    • \$summary with X-OpenEhrCdr: fhir → HAPI's own IPS of its stored data${RESET}"
 echo -e "${CYAN}    • Central PIX manager: EHRs reported and looked up, none created while it is down${RESET}"
+echo -e "${CYAN}    • HAPI tenants: each with its own EHRs, PIX records, CDR and openEHR data${RESET}"
 echo -e "${GREEN}${BOLD}=========================================================${RESET}"

@@ -42,6 +42,10 @@ first configured CDR without that header. The flows below look that EHR ID up. `
 If an EHR can't be looked up, created or reported, the Patient is not created. See
 [Patient identity](#patient-identity-interceptorpix) for the configuration and the details.
 
+On a HAPI server with tenants, each tenant has its own CDRs, and a Patient gets EHRs in those only. The first CDR is then
+the tenant's first, and the PIX manager knows the Patient under the tenant's own identifier system. See
+[Tenants](#tenants-interceptortenants).
+
 ![Patient flow](fhir_patient.png)
 
 ### Storing FHIR data in openEHR
@@ -150,7 +154,8 @@ docker compose up --build
 with this interceptor built from source, openFHIR, EHRbase, MongoDB and two PostgreSQL databases —
 and runs a Postman collection through Newman covering Patient create → EHR provisioning, the
 openFHIR `$tofhir` / `$toopenehr` operations, the FHIR↔openEHR round trip and `$summary`. It then restarts HAPI with
-`interceptor.pix.mode=pixm` against a mock PIX manager (`tests/pix-manager-mock.py`).
+`interceptor.pix.mode=pixm` against a mock PIX manager (`tests/pix-manager-mock.py`), and once more with two tenants
+(`tests/config/application-tenants.yml`).
 
 Prerequisites:
 
@@ -196,7 +201,8 @@ whose path is set via:
 interceptor.cdrs-config-file=/etc/cdrs.yml
 ```
 
-The file is re-read on every request — no restart is required when CDR entries are added or changed.
+The file is re-read on every request — no restart is required when CDR entries are added or changed. Only adding a CDR to
+a [tenant](#tenants-interceptortenants) needs one, because that is in the application configuration.
 
 Example configurations: [cdrs.yml](cdrs.yml).
 
@@ -254,6 +260,10 @@ against the `id` field.
 | Header present, unknown `id` | falls back to first CDR (warns) |
 | Header absent | falls back to first CDR (warns) |
 | Header value is `fhir` | passes through to HAPI: the create flow, and `$summary` (see [IPS `$summary` operation](#ips-summary-operation-interceptorips)); searches that match a `fhir-query-filter` rule still go to the first CDR |
+
+With [tenants](#tenants-interceptortenants), "first CDR" is the tenant's first, and any name that isn't a CDR of the
+tenant is refused with a `400` instead of falling back. That includes `fhir` on a search that matches a
+`fhir-query-filter` rule.
 
 ### openFHIR service (`openfhir.base-url`)
 
@@ -323,6 +333,66 @@ What the interceptor sends:
   between, can the PIX manager be left with both. The log names the patient and the CDR; correct that record there.
 - **Patients from before the switch** are reported with their existing EHR the next time data is stored for them.
   Until then, queries for them find no EHR.
+
+### Tenants (`interceptor.tenants`)
+
+For a HAPI server with tenants by URL (`/fhir/<tenant>/Patient`), which HAPI calls
+`request_tenant_partitioning_mode`. Configure every tenant that uses openEHR:
+
+```yaml
+hapi:
+  fhir:
+    partitioning:
+      request_tenant_partitioning_mode: true
+
+interceptor:
+  pix:                                # what the tenants have in common
+    mode: pixm
+    base-url: http://pix-manager:8080/fhir
+    reported-identifier-systems:
+      - http://fhir.nl/fhir/NamingSystem/bsn
+  tenants:
+    org-a:                            # the tenant's name in the URL
+      cdrs: [ehrbase-a]               # ids from the CDR registry; the first is the default
+      pix:
+        patient-id-system: http://hapi:8080/fhir/org-a/Patient
+    org-b:
+      cdrs: [ehrbase-b, archive-b]
+      pix:
+        patient-id-system: http://hapi:8080/fhir/org-b/Patient
+        base-url: http://other-pix-manager:8080/fhir
+```
+
+| Property | Required | Description |
+|---|---|---|
+| `cdrs` | yes | The tenant's CDRs, by `id` in the [CDR registry](#cdr-registry-cdrs-config-file). A CDR belongs to one tenant |
+| `pix.*` | no | The settings of [`interceptor.pix`](#patient-identity-interceptorpix) for this tenant, except `mode`, which is the same for all. What a tenant leaves out is taken from there. In `pixm` mode each tenant needs a `patient-id-system` of its own |
+
+- **The interceptor doesn't create tenants.** Do that in HAPI, with
+  `POST /fhir/DEFAULT/$partition-management-create-partition`.
+- **The server doesn't start with an incomplete configuration**: tenants on in HAPI but not here or the other way
+  around, a tenant without CDRs, or a CDR that isn't in the registry or is in two tenants. In `pixm` mode also: a
+  `patient-id-system` that is missing or the same for two tenants, or CDRs of two tenants with the same `ehrIdSystem`.
+- **A tenant that isn't configured can't use openEHR.** Creating or updating a Patient there is a `400`, and so is
+  storing, querying or summarising openEHR data. This includes `DEFAULT`. Everything else works as in any HAPI server.
+- **A Patient always gets an EHR.** Creating one with `X-OpenEhrCdr: fhir` is a `400`, because `fhir` is not a CDR of the
+  tenant. For storing other data and for `$summary` the value works as without tenants.
+- **The registry file is checked again on every request.** If a tenant's CDR is removed, requests that need it fail with a
+  `500`. In `pixm` mode, if CDRs of two tenants get the same `ehrIdSystem`, requests for either of them fail with a `500`.
+  They don't fall back to another CDR.
+- **Tenants are not access control.** The interceptor keeps a tenant's CDRs and EHRs apart, but doesn't know who may use
+  which tenant. If you guard that by URL, in a gateway for example, note that HAPI lets a batch that is posted to one
+  tenant read the FHIR data of another (`GET org-a/Patient/123` as an entry). `$summary` from a CDR refuses that with a
+  `400`.
+- **The same Patient id in two tenants** (`PUT /fhir/org-b/Patient/123` when `org-a` has a `Patient/123`) is refused by HAPI
+  with a `409`, unless `hapi.fhir.partitioning.database_partition_mode_enabled` is `true`. Ids that HAPI assigns are
+  always different.
+- **HAPI's background jobs can't write Patients in a tenant**, because they don't tell the interceptor which tenant they are
+  for. That goes for bulk `$import`, and for `$hapi.fhir.merge` and `$hapi.fhir.replace-references` with
+  `Prefer: respond-async`. Don't merge Patients that way: the job moves the references first, and then fails on the Patients.
+- **OAuth2 settings are inherited one by one.** A tenant that sets only `oauth2.client-id` uses the client secret of
+  `interceptor.pix`.
+- **Existing Patients don't move.** Patients from before tenants were turned on stay in HAPI's default partition.
 
 ---
 
